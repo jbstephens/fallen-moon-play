@@ -928,13 +928,13 @@ stage.addEventListener('click', () => {
 });
 // touch camera drag — window-level so it works over HUD; skips the touchpad
 // overlay's own controls (they handle their touches) and the left stick zone.
-const camTouch = { id: -1, x: 0, y: 0 };
+const camTouch = { id: null, x: 0, y: 0 };
 function touchpadOwns(t) {
   const n = t && t.target;
   return !!(n && n.closest && n.closest('#__arcade_touchpad, .ftTouch'));
 }
 window.addEventListener('touchstart', e => {
-  if (camTouch.id >= 0) return;
+  if (camTouch.id !== null) return;
   for (const t of e.changedTouches) {
     if (touchpadOwns(t)) continue;
     if (t.clientX < window.innerWidth * 0.4) continue;   // right 60% only
@@ -944,7 +944,7 @@ window.addEventListener('touchstart', e => {
   }
 }, { passive: true });
 window.addEventListener('touchmove', e => {
-  if (camTouch.id < 0) return;
+  if (camTouch.id === null) return;
   for (const t of e.changedTouches) {
     if (t.identifier !== camTouch.id) continue;
     CAMIN.tdx += t.clientX - camTouch.x;
@@ -954,7 +954,7 @@ window.addEventListener('touchmove', e => {
 }, { passive: true });
 function endCamTouch(e) {
   for (const t of e.changedTouches) {
-    if (t.identifier === camTouch.id) { camTouch.id = -1; CAMIN.touching = false; }
+    if (t.identifier === camTouch.id) { camTouch.id = null; CAMIN.touching = false; }
   }
 }
 window.addEventListener('touchend', endCamTouch, { passive: true });
@@ -54104,7 +54104,7 @@ if (ND.on) {
    HOW   every button writes the same `keys[]` a keyboard writes, so no verb has a second path; the stick is added after gatherInput.
    SHOWN only while the last thing used was a finger, and only in play. Films and talk are tapped; menus are tapped (r13).
    TC    .btn[k].el · .held · .n (presses) · __fm.touch */
-const TC = { on: false, btn: {}, stick: { id: -1, x: 0, y: 0, ox: 0, oy: 0, run: false }, n: {}, T: { on: false, stick: 0, run: false, sword: '', roll: '' }, el: null, label: '', ck: -1, was: false };
+const TC = { on: false, btn: {}, stick: { id: null, x: 0, y: 0, ox: 0, oy: 0, run: false }, n: {}, T: { on: false, stick: 0, run: false, sword: '', roll: '' }, el: null, label: '', ck: -1, was: false };
 const TC_ICON = {
   sword: '<path d="M19.5 4.5 9 15M19.5 4.5l-4 .6L7.6 13M19.5 4.5l-.6 4L11 16.4M6 12.6l5.4 5.4M8.6 15.4 4.5 19.5"/>',
   arc: '<path d="M5 19C15 19 20 13 19 4c-2 6-7 11-14 15Z"/><path d="M4 12c3-.6 5.4-2.4 7-5"/>',
@@ -54128,14 +54128,14 @@ if (!LEGACY) {
     const S = TC.stick, move = t => { let dx = t.clientX - S.ox, dy = t.clientY - S.oy; const d = Math.hypot(dx, dy), R = 60; S.run = d > (S.run ? R * 1.15 : R * 1.5);
       const k = d > R ? R / d : 1; dx *= k; dy *= k; const m = Math.hypot(dx, dy) / R, q = m < 0.14 ? 0 : (m - 0.14) / 0.86 / (m || 1); S.x = dx / R * q; S.y = dy / R * q; tcPut(TC.knob, S.ox + dx, S.oy + dy);
       TC.ring.classList.toggle('run', S.run); keys.ShiftLeft = S.run ? 1 : 0; if (S.run && !TC.knows) { TC.knows = 1; TC.ring.classList.add('knows'); try { localStorage.setItem('fallenmoon_tc_v1', '1'); } catch (e) {} } };
-    st.addEventListener('touchstart', e => { e.preventDefault(); kickAudio(); for (const t of e.changedTouches) if (S.id < 0) { S.id = t.identifier; S.ox = Math.max(74, t.clientX); S.oy = Math.min(innerHeight - 74, t.clientY); tcPut(TC.ring, S.ox, S.oy); TC.ring.classList.add('held'); move(t); } }, { passive: false });
+    st.addEventListener('touchstart', e => { e.preventDefault(); kickAudio(); for (const t of e.changedTouches) if (S.id === null) { S.id = t.identifier; S.ox = Math.max(74, t.clientX); S.oy = Math.min(innerHeight - 74, t.clientY); tcPut(TC.ring, S.ox, S.oy); TC.ring.classList.add('held'); move(t); } }, { passive: false });
     st.addEventListener('touchmove', e => { e.preventDefault(); for (const t of e.changedTouches) if (t.identifier === S.id) move(t); }, { passive: false });
     for (const n of ['touchend', 'touchcancel']) st.addEventListener(n, e => { for (const t of e.changedTouches) if (t.identifier === S.id) tcRest(); });
     for (const [k, code, name, r, b, d] of SPEC) {
       const e = document.createElement('div'); e.className = 'tcB ftTouch'; e.dataset.k = k; e.style.cssText = `--r:${r};--b:${b};--d:${d}`; e.innerHTML = svg(k) + (name ? '<i>' + name + '</i>' : '') + (k === 'sword' ? '<svg class="g" viewBox="0 0 100 100"><circle cx="50" cy="50" r="47"/></svg>' : '');
       e.setAttribute('role', 'button'); e.setAttribute('aria-label', name || 'PAUSE'); document.body.appendChild(e);
-      const B = TC.btn[k] = { el: e, code, id: -1, x: 0, y: 0, icon: k, name, far: false };
-      e.addEventListener('touchstart', ev => { ev.preventDefault(); kickAudio(); if (B.id >= 0) return; const t = ev.changedTouches[0]; B.id = t.identifier; B.x = t.clientX; B.y = t.clientY; B.far = false; keys[code] = 2; TC.n[k] = (TC.n[k] || 0) + 1; e.classList.add('on'); }, { passive: false });
+      const B = TC.btn[k] = { el: e, code, id: null, x: 0, y: 0, icon: k, name, far: false };
+      e.addEventListener('touchstart', ev => { ev.preventDefault(); kickAudio(); if (B.id !== null) return; const t = ev.changedTouches[0]; B.id = t.identifier; B.x = t.clientX; B.y = t.clientY; B.far = false; keys[code] = 2; TC.n[k] = (TC.n[k] || 0) + 1; e.classList.add('on'); }, { passive: false });
       e.addEventListener('touchmove', ev => { ev.preventDefault(); for (const t of ev.changedTouches) if (t.identifier === B.id) { const dx = t.clientX - B.x, dy = t.clientY - B.y; if (!B.far && Math.hypot(dx, dy) < 16) continue; if (B.far) { CAMIN.tdx += dx; CAMIN.tdy += dy; } B.far = true; B.x = t.clientX; B.y = t.clientY; } }, { passive: false });
       const up = ev => { for (const t of ev.changedTouches) if (t.identifier === B.id) tcFree(B); }; e.addEventListener('touchend', up); e.addEventListener('touchcancel', up);
     }
@@ -54143,10 +54143,10 @@ if (!LEGACY) {
     tcSize(); addEventListener('resize', tcSize); addEventListener('blur', tcDrop);
   }
   const tcPut = (e, x, y) => { e.style.left = x + 'px'; e.style.top = y - innerHeight * 0.26 + 'px'; };
-  function tcRest() { const S = TC.stick; S.id = -1; S.x = S.y = 0; if (S.run) keys.ShiftLeft = 0; S.run = false; TC.ring.classList.remove('held', 'run'); const x = 118, y = innerHeight - 128; tcPut(TC.ring, x, y); tcPut(TC.knob, x, y); }
-  function tcFree(B) { if (B.id < 0) return; B.id = -1; free(B.code); B.el.classList.remove('on'); }
+  function tcRest() { const S = TC.stick; S.id = null; S.x = S.y = 0; if (S.run) keys.ShiftLeft = 0; S.run = false; TC.ring.classList.remove('held', 'run'); const x = 118, y = innerHeight - 128; tcPut(TC.ring, x, y); tcPut(TC.knob, x, y); }
+  function tcFree(B) { if (B.id === null) return; B.id = null; free(B.code); B.el.classList.remove('on'); }
   function tcDrop() { if (!TC.el) return; tcRest(); for (const k in TC.btn) tcFree(TC.btn[k]); }
-  function tcSize() { document.documentElement.style.setProperty('--tc', clamp(Math.min(innerWidth / 1024, innerHeight / 600), 0.72, 1.12).toFixed(3)); if (TC.stick.id < 0) tcRest(); }
+  function tcSize() { document.documentElement.style.setProperty('--tc', clamp(Math.min(innerWidth / 1024, innerHeight / 600), 0.72, 1.12).toFixed(3)); if (TC.stick.id === null) tcRest(); }
   function tcFace(B, icon, name) { if (B.icon === icon && B.name === name) return; B.icon = icon; B.name = name; B.el.firstChild.innerHTML = TC_ICON[icon]; B.el.children[1].textContent = name; }
   const real = () => { const ps = navigator.getGamepads ? navigator.getGamepads() : []; for (const p of ps) if (p && p.connected) return true; return false; };
   addEventListener('touchstart', () => { if (!TC.on && !(real() && !CN.ptr)) { if (!TC.el) tcBuild(); TC.on = true; for (const [g, k] of [['✕', 'sword'], ['□', 'jump'], ['△', 'moon'], ['○', 'back']]) { TC.pad = TC.pad || {}; if (!TC.pad[g]) TC.pad[g] = PADG[g]; PADG[g] = gl(k); } } }, { capture: true, passive: true });
@@ -54157,13 +54157,16 @@ if (!LEGACY) {
     if (CINE.id === 'cnMenu') { const i = [...cnWheelList().children].indexOf(e.target); if (i < 0) return; cnMenuFocus = i; }
     IN.confirm = true;
   }, { passive: true });
+  /* ?tcdebug=1 prints what the touch layer sees, for a device nobody here can hold */
+  if (/[?&]tcdebug=1/.test(location.search)) { TC.dbg = document.createElement('div'); TC.dbg.style.cssText = 'position:fixed;left:8px;top:8px;z-index:2147483600;font:12px monospace;color:#fff;background:rgba(0,0,0,.6);padding:4px 6px;pointer-events:none'; document.body.appendChild(TC.dbg); }
   /* a finger's stick joins the others after the keys are read */
   const gi = gatherInput;
   gatherInput = function () {
     gi.apply(this, arguments);
     if (TC.on && CN.dev !== 'touch') { TC.on = false; tcDrop(); for (const g in TC.pad) PADG[g] = TC.pad[g]; }
     const show = TC.on && state === 'play'; if (show !== TC.was) { TC.was = show; document.body.classList.toggle('tc-play', show); if (!show) tcDrop(); }
-    if (show && TC.stick.id >= 0) { const m = Math.hypot(TC.stick.x, TC.stick.y); if (m > 0) { IN.mx = TC.stick.x; IN.my = TC.stick.y; } }
+    if (show && TC.stick.id !== null) { const m = Math.hypot(TC.stick.x, TC.stick.y); if (m > 0) { IN.mx = TC.stick.x; IN.my = TC.stick.y; } }
+    if (TC.dbg) TC.dbg.textContent = 'dev ' + CN.dev + ' · on ' + TC.on + ' · state ' + state + ' · id ' + TC.stick.id + ' · stick ' + TC.stick.x.toFixed(2) + ',' + TC.stick.y.toFixed(2) + ' · in ' + (+IN.mx || 0).toFixed(2) + ',' + (+IN.my || 0).toFixed(2);
   };
   window.__telemetryHooks.push(T => {
     T.touch = TC.T; TC.T.on = TC.was; TC.T.stick = Math.hypot(TC.stick.x, TC.stick.y); TC.T.run = TC.stick.run; if (!TC.was) return;
