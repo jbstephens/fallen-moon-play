@@ -9027,6 +9027,43 @@ function riverAt(x, z) {
   }
   return [bd, bt];
 }
+/* cycle 28 (r58, THE SILVERRUN GORGE): four reaches of the dry bed get relief. RAISE ONLY: the bed's low channel on the
+   line and the minus side (off < 2) are never touched, so the returned river (p6h RUN reads groundH) and the rider keep a flat line.
+   s = metres along RIVER, off = signed metres from it (+ is the side of the normal (-dz,dx)). High tier only.
+   Kinds: stair (terraced rock mass on the plus side) · broken (two launch mesas; r58 stands pillars between) ·
+   jam (walls; the minus wall opens for the portage round the log-jam) · narrows (tall close walls). */
+const ggReliefAt = LEGACY ? null : (() => {
+  const R = [{ k: 'stair', a: 372, b: 512, H: 4.6, w: 13 }, { k: 'broken', a: 742, b: 878, H: 4.2, w: 13.5 }, { k: 'jam', a: 955, b: 1075, H: 5, w: 13.5 }, { k: 'narrows', a: 1630, b: 1786, H: 9.5, w: 9.5 }];
+  const out = { s: 0, off: 0, e: 0, k: '', wall: 0, mass: 0 };
+  function f(x, z) {
+    let bd = 1e9, bs = 0, bo = 0;
+    for (let i = 0; i < RIVER.length - 1; i++) {
+      const ax = RIVER[i][0], az = RIVER[i][1], dx = RIVER[i + 1][0] - ax, dz = RIVER[i + 1][1] - az, l2 = dx * dx + dz * dz, l = Math.sqrt(l2);
+      const tt = clamp(((x - ax) * dx + (z - az) * dz) / l2, 0, 1), ox = x - (ax + dx * tt), oz = z - (az + dz * tt), d = Math.hypot(ox, oz);
+      if (d < bd) { bd = d; bs = RIVER_CUM[i] + tt * l; bo = (ox * -dz + oz * dx) / l; }
+    }
+    out.s = bs; out.off = bo; out.e = 0; out.k = ''; out.wall = 0; out.mass = 0;
+    let r = null; for (let i = 0; i < R.length; i++) if (bs > R[i].a && bs < R[i].b) r = R[i];
+    if (!r || bd > 48) return 0;
+    const s = bs, off = bo, e = smoothstep((s - r.a) / 24) * smoothstep((r.b - s) / 24);
+    const wide = off > 0 && (r.k === 'stair' || r.k === 'broken') ? 7 : 0;      // the plus bank stands back: the rock mass lies between the line and that wall
+    let wall = r.H * e * smoothstep((bd - r.w - wide) / 4.5) * (1 - smoothstep((bd - 27 - wide) / 11)) * (0.82 + 0.18 * vnoise(x * 0.07 + 3, z * 0.07));
+    let mass = 0;
+    if (r.k === 'jam' && off < 0) wall *= 1 - smoothstep((s - 978) / 10) * smoothstep((1052 - s) / 10);
+    if (r.k === 'jam' && off < 0) mass = 2.8 * smoothstep((14 - bd) / 7) * smoothstep((s - 958) / 30) * smoothstep((1066 - s) / 30) * smoothstep((-off - 1) / 9);      // (it gives back what the river carved)      // the portage: an earth ramp up onto the minus bank and down again, round the log-jam
+    if (r.k === 'stair') {
+      let T = 0; for (let k = 0; k < 4; k++) T += 1.25 * smoothstep((s - (394 + k * 20)) / 3);
+      T -= 2.5 * smoothstep((s - 486) / 3) + 2.5 * smoothstep((s - 499) / 3);
+      mass = (Math.max(0, T) + 2.8 * smoothstep((14 - bd) / 7) * e) * smoothstep((off - 2) / 3.5) * (1 - smoothstep((bd - 33) / 12));      // level terraces: the carve is given back under them, so each is flat from the channel's cliff to the wall
+    } else if (r.k === 'broken') {
+      const lat = smoothstep((off - 2) / 3) * smoothstep((21 - off) / 3);
+      mass = 2.6 * lat * (smoothstep((s - 752) / 12) * smoothstep((775 - s) / 3) + smoothstep((s - 845) / 3) * smoothstep((868 - s) / 12));
+    }
+    out.e = e; out.k = r.k; out.wall = wall; out.mass = mass;
+    return Math.max(wall, mass);
+  }
+  f.R = R; f.out = out; return f;
+})();
 const _riv = { d: 0, t: 0 };
 function forestRaw(x, z) {
   // base: a long climb toward the crown, rolling under noise
@@ -9053,6 +9090,7 @@ function forestRaw(x, z) {
     const lev = rv[0] - 11;
     h += 0.7 * Math.exp(-(lev * lev) / 9);
   }
+  if (ggReliefAt && rv[0] < 48) h += ggReliefAt(x, z);
   // the crown plateau — the wall the falls hang from (solid, unclimbable)
   const dC = Math.hypot(x - CROWN.x, z - CROWN.z);
   if (dC < 220) h += 58 * smoothstep((150 - dC) / 60);
@@ -9102,6 +9140,7 @@ const inForestQ = (x, z) => x > 110 && !(x > 300 && z < -30);
 const FOREST_FINE = (x, z) => {
   const rv = riverAt(x + 4, z + 4);
   if (rv[0] < 24) return true;
+  if (ggReliefAt && rv[0] < 54) { const s = rv[1] * RIVER_LEN; for (const r of ggReliefAt.R) if (s > r.a - 8 && s < r.b + 8) return true; }   // the gorge walls need the fine lattice
   for (let i = 0; i < FCLUSTERS.length; i++) {
     const c = FCLUSTERS[i];
     if (Math.hypot(x - c.x, z - c.z) < c.r + 8) return true;
@@ -9318,6 +9357,7 @@ const C_NEEDLE = col(0x96603c), C_NEEDLE2 = col(0x7a4a30), C_BLEACH = col(0xbfa8
       C_RUST = col(0x8f5434), C_RUST2 = col(0x6e3f28), C_OLIVE = col(0x7d6b3d),
       C_FROCK = col(0x9a917f), C_FROCK2 = col(0x7c7364);
 const _bhGroundColor = groundColor;
+const pl2 = (x, z) => vnoise(x * 0.3 + 2, z * 0.3) > 0;
 function forestColor(x, z, y) {
   const n = vnoise(x * 0.13, z * 0.13), f = vnoise(x * 0.5 + 9, z * 0.5);
   // rust needle-carpet base
@@ -9360,6 +9400,17 @@ function forestColor(x, z, y) {
     if (LEGACY && vnoise(x * 2.1 + 8, z * 2.1) > 0.5 && m > 0.5) mix3(_gc, C_FROCK2, 0.55, _gc);
     // old waterline ribbons on the banks
     if (m > 0.1 && m < 0.85 && Math.abs(vnoise(x * 0.4 + 6, z * 0.4)) < 0.08) mix3(_gc, C_FCRACK, 0.6, _gc);
+  }
+  if (ggReliefAt && rv[0] < 13) { ggReliefAt(x, z); const o = ggReliefAt.out;      // r58: the bed inside a reach: shadow-cool in the narrows, cracked mud elsewhere
+    if (o.k === 'narrows') mix3(_gc, vnoise(x * 0.16 + 7, z * 0.16) > 0 ? [0.6, 0.45, 0.29] : [0.53, 0.39, 0.24], 0.85 * o.e, _gc);      // warm earth: bone-grey in shade reads as mossy flags
+    else if (o.e > 0) mix3(_gc, vnoise(x * 0.16 + 7, z * 0.16) > -0.1 ? [0.69, 0.56, 0.39] : [0.6, 0.47, 0.31], 0.78 * o.e, _gc); }
+  // r58: the gorge. Steep ground inside a reach is rock in strata (leaning greys); the terrace and mesa tops are sun-baked clay
+  if (ggReliefAt && rv[0] < 48 && ggReliefAt(x, z) > 0.12) {
+    const o = ggReliefAt.out, wl = o.wall, ms = o.mass, sl = Math.max(Math.abs(forestH(x + 2, z) - forestH(x - 2, z)), Math.abs(forestH(x, z + 2) - forestH(x, z - 2))) / 4;
+    const band = Math.sin(y * 1.9 + vnoise(x * 0.05, z * 0.05) * 3), k = clamp(Math.max(wl, ms) / 1.2, 0, 1);
+    if (sl > 0.3) mix3(_gc, band > 0.35 ? [0.5, 0.47, 0.45] : band < -0.4 ? [0.3, 0.29, 0.3] : [0.4, 0.37, 0.36], k * 0.95, _gc);
+    else if (ms > wl) mix3(_gc, pl2(x, z) ? [0.62, 0.49, 0.33] : [0.55, 0.42, 0.28], k * 0.9, _gc);
+    else mix3(_gc, band > 0 ? [0.43, 0.36, 0.3] : [0.36, 0.3, 0.26], k * 0.7 * clamp(sl * 4, 0.25, 1), _gc);
   }
   // the crown ramp is stone, not dune — strata bands climbing to the lip
   {
@@ -46299,6 +46350,7 @@ function scoEvent(k, o) {
   else if (k === 'verb') {                   // the tune's own leap: thrown upward for the arc, answered by its other half for the step
     if (o && o.n === 2) { [64, 71].forEach((m, i) => scoNote('bell', m + 12, 0.4, i * 0.14, 1.6)); [71, 76].forEach((m, i) => scoNote('bell', m + 12, 0.42, 0.62 + i * 0.14, 1.8)); [52, 59, 64, 67, 71].forEach(m => scoNote('choir', m + 12, 0.22, 0.6, 1.6)); }
     else if (o && o.n === 3) { [52, 59, 64, 71, 76, 83, 88].forEach((m, i) => scoNote('harp', m, 0.26, i * 0.055, 1.6)); scoNote('horn', 59, 0.55, 0.1, 0.5); scoNote('horn', 71, 0.8, 0.6, 1.7); [64, 68, 71, 76].forEach(m => scoNote('choir', m + 12, 0.2, 0.6, 1.8)); scoNote('bell', 88, 0.35, 0.6, 2.2); }      // the leap widens to an octave and is held
+    else if (o && o.n === 5) { [76, 71, 68, 64, 59, 52].forEach((m, i) => scoNote('harp', m, 0.24, i * 0.07, 1.6)); [52, 59, 64].forEach(m => scoNote('choir', m + 12, 0.18, 0.45, 2.2)); scoNote('bell', 88, 0.28, 0.5, 2.2); }      /* VERB5: the leap comes back down: light given back */
     else if (o && o.n === 4) { [40, 52, 59].forEach(m => scoNote('horn', m, 0.42, 0.05, 2.6)); [64, 68, 71, 75, 78].forEach((m, i) => scoNote('choir', m + 12, 0.2, 0.25 + i * 0.12, 2.6)); [88, 95, 92, 99].forEach((m, i) => scoNote('bell', m, 0.3, 0.5 + i * 0.32, 2.4)); }      // the whole chord at last, and room round it
     else { [52, 55, 59, 64, 67, 71, 76, 79, 83].forEach((m, i) => scoNote('harp', m, 0.22 + i * 0.02, i * 0.045, 1.4)); scoNote('horn', 64, 0.6, 0.3, 0.25); scoNote('horn', 71, 0.75, 0.55, 1.5); scoNote('bell', 95, 0.3, 0.55, 2); }
   }
@@ -53706,7 +53758,8 @@ if (!LEGACY) {
   const VB_NAMES = [null, ['THE CRESCENT RETURNS', 'The Crescent Arc', () => 'Hold ' + (CN.dev === 'pad' ? '\u2715' : CN.dev === 'touch' ? 'the sword' : 'J') + ' until the glass rings, then let go. The cut flies.'],
     ['THE HALF MOON RETURNS', 'The Half-moon Step', () => 'Roll in the air, or roll again inside a roll (' + (CN.dev === 'pad' ? 'R1' : CN.dev === 'touch' ? 'ROLL' : 'Q') + '). Nothing touches you between the halves.'],
     ['THE GIBBOUS MOON RETURNS', 'The Gibbous Tether', () => (CN.dev === 'pad' ? 'L2' : CN.dev === 'touch' ? 'TETHER' : 'F') + ' throws the line. A glass ring pulls you to it. A small creature comes to you.'],
-    ['THE FULL MOON RETURNS', 'The Full-moon Hush', () => (CN.dev === 'pad' ? 'R2' : CN.dev === 'touch' ? 'HUSH' : 'R') + ' plants the blade, and the ground round it is night. There the sun has no hold: you heal, and what it maddened is still.']];
+    ['THE FULL MOON RETURNS', 'The Full-moon Hush', () => (CN.dev === 'pad' ? 'R2' : CN.dev === 'touch' ? 'HUSH' : 'R') + ' plants the blade, and the ground round it is night. There the sun has no hold: you heal, and what it maddened is still.'],
+    /* VERB5 */ ['THE WANING MOON RETURNS', 'The Waning Wake', () => 'In the air, press ' + (CN.dev === 'pad' ? (PADG['\u25a1'] || '\u25a1') : CN.dev === 'touch' ? 'JUMP' : 'Space') + ' again and hold. The blade gives its light back to the ground, and the wake carries you: over gaps, across the sun, through whatever stands in it.']];
   function vbGrantFrame(dtv, L, seen) {
     const g = VB.grant;
     if (g) { const t0 = g.t; g.t += dtv; if (wick.sword) { wick.sword.group.getWorldPosition(g.p || (g.p = new THREE.Vector3())); }
@@ -53714,15 +53767,18 @@ if (!LEGACY) {
       if (t0 < 0.55 && g.t >= 0.55) { const p = g.p; cbFlash(p.x, p.y + 0.4, p.z, 2.4, 0, 0.45); cbRing(P.x, P.fy, P.z, 3.4, 0); cbPunch(0.05); SFX.chime(g.n === 1 ? 2 : g.n === 2 ? 1.5 : 1.25); SFX.glassPulse(1); scoEvent('verb', { n: g.n }); rumble({ duration: 220, strong: 0.4, weak: 0.8 }); burst(psSparkle, p.x, p.y + 0.4, p.z, 26, 2.6, 2.0, 0.9);
         const N = VB_NAMES[g.n]; ft2TeachOff();
         /* B-66: a save from before the verbs gets one card for all of them, not four in a row */
-        if (g.from >= 0) cnCard('THE MOONGLASS REMEMBERS', ['', '', 'Two verbs returned', 'Three verbs returned', 'Four verbs returned'][g.n - g.from] || 'The verbs returned', VB_NAMES.slice(g.from + 1, g.n + 1).map(v => v[1].replace(/^The /, '')).join(' \u00b7 ') + '. The pause sheet shows how each is done.', L, g.n - 1, 9);
+        if (g.from >= 0) cnCard('THE MOONGLASS REMEMBERS', ['', '', 'Two verbs returned', 'Three verbs returned', 'Four verbs returned', 'Five verbs returned' /* VERB5 */][g.n - g.from] || 'The verbs returned', VB_NAMES.slice(g.from + 1, g.n + 1).map(v => v[1].replace(/^The /, '')).join(' \u00b7 ') + '. The pause sheet shows how each is done.', L, g.n - 1, 9);
         else cnCard(N[0], N[1], N[2](), L, g.n - 1, 7);
         el('cnCard').classList.add('verb'); }
       if (g.t > 7.5) VB.grant = null; return; }
     if (VB.dbg != null && VB.quiet) return;
-    if (state === 'play' && SAVE && L > seen && seen < 4 && !(GTP.on && GTP.stage !== 'play') && !(CN.cardT > 0) && !BOSS.active && P.hearts > 0 && !P.air && !P.sailing && !(CB.near < 8) && P.st !== 'atk') { VB.wait += dtv; if (VB.wait > 1.2) { VB.wait = 0; const s = vbSave(), many = L - seen >= 2, n = many ? Math.min(4, L) : seen + 1; s.seen = n; storeSave(); VB.grant = { n, t: 0, from: many ? seen : -1 }; VB.n.grants++; cbRing(P.x, P.fy, P.z, 1.6, 0); SFX.glassPulse(0.6); } } else VB.wait = 0;
+    /* VERB5: a save that was already past the fifth phase takes the Wake without a card (late fixtures stay quiet); the card is for the save that sees the phase return (r60 sets wnAsk) */
+    if (SAVE && seen === 4 && L >= 5 && VB.dbg == null && !vbOpened('wnAsk')) { vbSave().seen = 5; return; }
+    if (state === 'play' && SAVE && L > seen && seen < 5 /* VERB5 */ && !(GTP.on && GTP.stage !== 'play') && !(CN.cardT > 0) && !BOSS.active && P.hearts > 0 && !P.air && !P.sailing && !(CB.near < 8) && P.st !== 'atk') { VB.wait += dtv; if (VB.wait > 1.2) { VB.wait = 0; const s = vbSave(), many = L - seen >= 2, n = many ? Math.min(5 /* VERB5 */, L) : seen + 1; s.seen = n; storeSave(); VB.grant = { n, t: 0, from: many ? seen : -1 }; VB.n.grants++; cbRing(P.x, P.fy, P.z, 1.6, 0); SFX.glassPulse(0.6); } } else VB.wait = 0;
   }
   { const rl = cnRefList; cnRefList = function () { let h = rl(); const pad = CN.dev === 'pad', K = k => '<span class="cnKey">' + k + '</span>', rows = [];
       if (vbHas(1)) rows.push(['CRESCENT ARC', 'HOLD ' + K(pad ? '\u2715' : CN.dev === 'touch' ? 'SWORD' : 'J') + ' \u00b7 RELEASE']); if (vbHas(2)) rows.push(['HALF-MOON STEP', K(pad ? 'R1' : CN.dev === 'touch' ? 'ROLL' : 'Q') + ' IN THE AIR']); if (vbHas(3)) rows.push(['GIBBOUS TETHER', K(pad ? 'L2' : CN.dev === 'touch' ? 'TETHER' : 'F')]); if (vbHas(4)) rows.push(['FULL-MOON HUSH', K(pad ? 'R2' : CN.dev === 'touch' ? 'HUSH' : 'R')]);
+      if (vbHas(5)) rows.push(['WANING WAKE', K(pad ? (PADG['\u25a1'] || '\u25a1') : CN.dev === 'touch' ? 'JUMP' : 'SPACE') + ' AGAIN IN THE AIR \u00b7 HOLD']);   /* VERB5 */
       if (pad && vbHas(4)) h = h.replace(/(<span>SPRINT<\/span><span>).*?(<\/span><\/div>)/, (m, x, y) => x + '<span class="cnKey">' + (PADG['\u25cb'] || '\u25cb') + '</span>' + y);   /* B-66: R2 is the Hush now; east still sprints */
       return rows.length ? h.replace('<div class="foot">', rows.map(r => '<div class="row"><span>' + r[0] + '</span><span>' + r[1] + '</span></div>').join('') + '<div class="foot">') : h; }; }
 
@@ -53802,7 +53858,7 @@ if (!LEGACY) {
   window.__telemetryHooks.push(T => {
     const o = SAVE && SAVE.vb ? SAVE.vb.o || {} : {}; Object.assign(VB.T, VB.n, { level: vbLevel(), seen: SAVE && SAVE.vb ? SAVE.vb.seen | 0 : 0, arcLive: VB.pool.filter(a => a.live).length, stepping: !!VB.step, grant: VB.grant ? VB.grant.n : 0, opened: Object.keys(o).join(','),
       mark1: +VB.k1.toFixed(2), mark2: +VB.k2.toFixed(2), mark3: +VB.k3.toFixed(2), mark4: +VB.k4.toFixed(2), sailK: +VBW.B.K.toFixed(2), netY: +VBW.A.y.toFixed(2), shadeR: VBW.shade.r, tease: [6.5, 16], sail: [1, 33.7], perch: [-9.5, 48.6], dolphin: [-0.4, 51.8] }); T.verbs = VB.T;
-    if (window.__fmDebug && !window.__fmDebug.verb) window.__fmDebug.verb = (n, quiet) => { VB.dbg = n; VB.quiet = quiet !== false; if (n != null && VB.quiet && SAVE) vbSave().seen = Math.max(vbSave().seen | 0, Math.min(4, n)); return vbLevel(); };
+    if (window.__fmDebug && !window.__fmDebug.verb) window.__fmDebug.verb = (n, quiet) => { VB.dbg = n; VB.quiet = quiet !== false; if (n != null && VB.quiet && SAVE) vbSave().seen = Math.max(vbSave().seen | 0, Math.min(5 /* VERB5 */, n)); return vbLevel(); };
   });
 }
 </script>
@@ -54514,6 +54570,7 @@ if (!LEGACY) {
     const L = !!LOCK.t; TC.btn.lock.el.classList.toggle('moon', L); TC.btn.lock.el.classList.toggle('dim', !L && !(CB.near < 14)); TC.btn.moon.el.classList.toggle('dim', !P.sword);
     const th = vbHas(3); if (th !== TC.th) { TC.th = th; TC.btn.tether.el.style.display = th ? '' : 'none'; } if (th) { const c = !!GT.cand; TC.btn.tether.el.classList.toggle('moon', c); TC.btn.tether.el.classList.toggle('dim', !c); }
     const hu = vbHas(4); if (hu !== TC.hu) { TC.hu = hu; TC.btn.hush.el.style.display = hu ? '' : 'none'; } if (hu) { const up = !!HU.d, rd = HU.m >= 1; tcFace(TC.btn.hush, 'hush', up ? 'CALL IN' : 'HUSH'); TC.btn.hush.el.classList.toggle('moon', rd || up); TC.btn.hush.el.classList.toggle('dim', !rd && !up); }
+    /* VERB5 */ if (typeof WN !== 'undefined' && WN.on) { const wk = vbHas(5) && P.air && state === 'play', rd = !!WN.g; tcFace(TC.btn.jump, 'jump', rd ? 'RIDING' : wk && WN.ch > 12 ? 'WAKE' : 'JUMP'); TC.btn.jump.el.classList.toggle('moon', rd || wk && WN.ch > 12); TC.T.jump = TC.btn.jump.name; }
     TC.T.sword = s.name; TC.T.roll = TC.btn.roll.name;
   });
 }
@@ -60019,7 +60076,7 @@ if (!LEGACY) (function () {
   /* ── pause inside the three films: the cine clock is CINE.t, so not ticking is pausing (r16's ft2PauseFrom returns to 'cine') ── */
   const _enTickCine = tickCine;
   tickCine = function () {
-    if (IN.pause && !IN.confirm && /^(cnCoin|cnWheel8|cnEnd|cnRising)$/.test(CINE.id || '') && typeof ft2PauseFrom === 'function') { ft2PauseFrom('cine'); CN.needRelease = true; FT2.rel = false; return; }
+    if (IN.pause && !IN.confirm && /^(cnCoin|cnWheel8|cnEnd|cnRising|mtSight|mtMeet)$/.test(CINE.id || '') && typeof ft2PauseFrom === 'function') { ft2PauseFrom('cine'); CN.needRelease = true; FT2.rel = false; return; }
     return _enTickCine();
   };
 
@@ -64428,6 +64485,8 @@ function rdStationBuild(st, i) {
   st.x = x; st.z = z; st.cl = cl;
   rdKeep(wkPlace('rdShade' + i, x, z, (md, gl) => {
     const hw = 4.2, hl = 3.6, hi = 3.7 + (i % 3) * 0.5;
+    st.kind = i % 3;
+    if (st.kind === 0) {
     for (const [u, v] of [[-hl, -hw], [-hl, hw], [hl, -hw], [hl, hw]]) brhBeam(md, W(u, v, -0.3), W(u * 0.96, v * 0.96, hi + (u > 0 ? 0.7 : 0)), 0.11, RD_WOOD, 0.08, true);
     const lite = mix3(cl, RD_BONE, 0.3);
     rdBoth(md, W(-hl - 0.5, -hw - 0.4, hi - 0.5), W(-hl - 0.5, hw + 0.4, hi - 0.5), W(0, hw + 0.2, hi + 0.5), W(0, -hw - 0.2, hi + 0.5), cl);
@@ -64435,6 +64494,18 @@ function rdStationBuild(st, i) {
     // scalloped valances front and back, so the colour shows from the road, not only from the air
     for (const [u, h0] of [[-hl - 0.5, hi - 0.5], [hl + 0.5, hi + 1.5]]) for (let k = 0; k < 6; k++) { const v0 = -hw - 0.4 + k * (hw * 2 + 0.8) / 6, v1 = v0 + (hw * 2 + 0.8) / 6, c2 = k % 2 ? cl : lite;
       for (const o of [-1, 1]) { foT(md, W(u, v0, h0), W(u, v1, h0), W(u, (v0 + v1) / 2, h0 - 1.25), c2, [dx * o, 0, dz * o]); } }
+    } else if (st.kind === 1) {      // r58: a rib-arch: four great bleached ribs of something the river left, a cloth slung between
+      for (const u of [-2.6, -0.9, 0.9, 2.6]) for (const sd of [-1, 1]) { let p = W(u, sd * (hw + 0.3), -0.3); for (let k = 1; k <= 6; k++) { const t = k / 6, q = W(u, sd * (hw + 0.3) * (1 - t * t * 0.93), Math.sin(t * 1.5) * (hi + 1.6)); brhBeam(md, p, q, 0.24 - t * 0.14, RD_BONE, 0.24 - (t + 0.16) * 0.14, true); p = q; } }
+      rdBoth(md, W(-2.9, -hw * 0.62, hi + 0.2), W(-2.9, hw * 0.62, hi + 0.2), W(2.9, hw * 0.62, hi + 0.2), W(2.9, -hw * 0.62, hi + 0.2), cl);
+      for (const sd of [-1, 1]) rdBoth(md, W(-2.9, sd * hw * 0.62, hi + 0.2), W(2.9, sd * hw * 0.62, hi + 0.2), W(2.9, sd * hw * 0.98, hi - 1.5), W(-2.9, sd * hw * 0.98, hi - 1.5), mix3(cl, RD_BONE, 0.3));
+    } else {      // r58: a slab-shade: a river slab carried up onto three stone stacks, a strip of cloth for the colour
+      for (const [u, v] of [[-2.6, -3.2], [2.8, -2.6], [0.2, 3.6]]) { const b = W(u, v, -0.4); for (let k = 0; k < 4; k++) { const r = 0.95 - k * 0.1, y = b[1] + k * (hi / 4), g = 0.36 + (k % 2) * 0.1; for (let a = 0; a < 5; a++) { const a0 = a / 5 * TAU + k, a1 = (a + 1) / 5 * TAU + k; rdQuad(md, [b[0] + Math.cos(a0) * r, y, b[2] + Math.sin(a0) * r], [b[0] + Math.cos(a1) * r, y, b[2] + Math.sin(a1) * r], [b[0] + Math.cos(a1) * r * 0.92, y + hi / 4, b[2] + Math.sin(a1) * r * 0.92], [b[0] + Math.cos(a0) * r * 0.92, y + hi / 4, b[2] + Math.sin(a0) * r * 0.92], [g, g * 0.95, g * 0.93], [Math.cos((a0 + a1) / 2), 0, Math.sin((a0 + a1) / 2)]); } } }
+      const S = (u, v, h) => W(u, v, hi - 0.35 + h + u * 0.07);
+      rdQuad(md, S(-4.6, -4.4, 0.7), S(-4.9, 4.2, 0.7), S(4.7, 4.9, 0.7), S(4.9, -3.8, 0.7), [0.5, 0.47, 0.44], [0, 1, 0]); rdQuad(md, S(-4.6, -4.4, 0), S(-4.9, 4.2, 0), S(4.7, 4.9, 0), S(4.9, -3.8, 0), [0.2, 0.2, 0.23], [0, -1, 0]);
+      const C4 = [S(-4.6, -4.4, 0), S(-4.9, 4.2, 0), S(4.7, 4.9, 0), S(4.9, -3.8, 0)], T4 = [S(-4.6, -4.4, 0.7), S(-4.9, 4.2, 0.7), S(4.7, 4.9, 0.7), S(4.9, -3.8, 0.7)];
+      for (let k = 0; k < 4; k++) { const j = (k + 1) % 4, mx = (C4[k][0] + C4[j][0]) / 2 - x, mz = (C4[k][2] + C4[j][2]) / 2 - z; rdQuad(md, C4[k], C4[j], T4[j], T4[k], k % 2 ? [0.34, 0.32, 0.32] : [0.4, 0.38, 0.37], [mx, 0, mz]); }
+      for (const o of [-1, 1]) for (let k = 0; k < 5; k++) { const v0 = -3 + k * 1.3; foT(md, S(4.85, v0, 0.1), S(4.85, v0 + 1.3, 0.1), S(4.85, v0 + 0.65, -1.5), k % 2 ? cl : mix3(cl, RD_BONE, 0.3), [dx * o, 0, dz * o]); }
+    }
     // the mast and its pennant: the station's number is its number of tails
     const mh = 15 + (i % 2) * 3, m0 = W(0, hw + 0.9, -0.3), m1 = W(0, hw + 0.9, mh); brhBeam(md, m0, m1, 0.16, RD_WOOD, 0.07, true);
     const tails = 1 + (i % 3);
@@ -64454,10 +64525,10 @@ function rdStationBuild(st, i) {
 }
 /* a bough-sling: two bent poles leaning up the road, a red band between them, a bright pad */
 function rdSlingBuild(sl, i) {
-  const [x, z] = rdAt(sl.s); let s1 = sl.s + sl.d, L = rdAt(s1);
-  for (let k = 0; k < 8 && (worldSolidAt(L[0], L[1]) || fWallAt(L[0], L[1])); k++) { s1 += 6; L = rdAt(s1); }
+  const [x, z] = rdAt(sl.s), side = q => sl.lo ? [q[0] - q[3] * sl.lo, q[1] + q[2] * sl.lo] : q; let s1 = sl.s + sl.d, L = side(rdAt(s1));      // r58: lo lands him off the line (on the Stair's top), H is the arc's height
+  for (let k = 0; k < 8 && (worldSolidAt(L[0], L[1]) || fWallAt(L[0], L[1])); k++) { s1 += 6; L = side(rdAt(s1)); }
   const dd = Math.hypot(L[0] - x, L[1] - z), dx = (L[0] - x) / dd, dz = (L[1] - z) / dd, nx = -dz, nz = dx;
-  Object.assign(sl, { x, z, lx: L[0], lz: L[1], dx, dz, dist: dd, s1, y0: groundH(x, z), y1: groundH(L[0], L[1]), H: 36, T: Math.round(60 * (2.6 + dd / 130)) });
+  Object.assign(sl, { x, z, lx: L[0], lz: L[1], dx, dz, dist: dd, s1, y0: groundH(x, z), y1: groundH(L[0], L[1]), H: sl.H || 36, T: Math.round(60 * (2.6 + dd / 130)) });
   const W = (u, v, h) => [x + dx * u + nx * v, groundH(x + dx * u + nx * v, z + dz * u + nz * v) + h, z + dz * u + nz * v];
   rdKeep(wkPlace('rdSling' + i, x, z, (md, gl) => {
     for (const v of [-3.6, 3.6]) { let p = W(-1.5, v, -0.4); for (let k = 1; k <= 6; k++) { const t = k / 6, q = W(-1.5 + t * t * 5.5, v * (1 - t * 0.25), t * 9.5 - t * t * 1.2); brhBeam(md, p, q, 0.2 - t * 0.09, k % 2 ? RD_WOOD : col(0x6e5038), 0.2 - (t + 0.16) * 0.09, true); p = q; } }
@@ -64492,14 +64563,14 @@ function rdCount() { if (!RD.el) return; RD.el.textContent = '\u25C8 ' + RD.got 
 function rdSaveBits() { let s = ''; for (const p of RD.pearls) s += p.got ? '1' : '0'; return s; }
 function rdApplySave() {
   if (!SAVE) return; const r = SAVE.rd || (SAVE.rd = { p: '', paid: 0, st: 0 }); RD.got = 0;
-  RD.pearls.forEach((p, i) => { p.got = r.p[i] === '1'; if (p.got) { RD.got++; p.m.visible = false; } });
+  const bits = r.p2 || ''; RD.pearls.forEach((p, i) => { p.got = bits[i] === '1'; if (p.got) { RD.got++; p.m.visible = false; } });
   if (RD.jars) RD.jars.forEach((j, i) => { j.open = vbOpened('rdJar' + i); j.mesh.visible = !j.open && !RD.wet; });
   { const w = typeof riverWet === 'function' && riverWet(); if (w !== !!RD.wet) rdSetWet(w); }
   rdCount();
 }
 function rdInit() {
   // the plan, by arc length: a sling every 300 m, a way-shade where it lands and another before the next
-  for (let k = 0; k < 8; k++) RD.slings.push({ s: 40 + k * 300, d: 110 });
+  for (const [s0, d, lo, H] of [[40, 110], [340, 110, 11], [640, 106], [1082, 110], [1240, 110], [1540, 108], [1690, 84, 0, 7], [1840, 110], [2140, 110]]) RD.slings.push({ s: s0, d, lo, H });      // r58: 340 lands on the Stair's top, 1082 stands past the Jam, 1690 fires through the Narrows' arch
   for (let k = 0; k < 8; k++) { RD.stations.push({ s: 172 + k * 300, dir: 1 }); RD.stations.push({ s: 310 + k * 300, dir: -1 }); }
   for (const st of RD.stations) for (let k = 0; k < 4; k++) { const q = rdAt(st.s); if (FSPRINGS.some(f => Math.hypot(f.x - q[0], f.z - q[1]) < 30) || FCLUSTERS.some(c => c.id !== 'camp' && Math.hypot(c.x - q[0], c.z - q[1]) < c.r + 6)) st.s += 22 * st.dir; else break; }      // never on top of a spring or a built place
   RD.stations = RD.stations.filter(st => { const q = rdAt(st.s); return st.s < RD.len - 60 && Math.hypot(q[0] - CROWN.x, q[1] - CROWN.z) > 158; });      // the mountain is another lane's
@@ -64561,8 +64632,12 @@ function rdTick() {
   const riding = typeof MT !== 'undefined' && MT.riding;
   if (!F && !riding && !P.air && !P.sailing && !P.skiffing && !P.skPunting) for (const sl of RD.slings) {
     const ox = P.x - sl.x, oz = P.z - sl.z, al = ox * sl.dx + oz * sl.dz, la = Math.abs(oz * sl.dx - ox * sl.dz);      // the whole gate between the poles
-    if (al > -1.8 && al < 2.2 && la < 3.3 && simTick - (sl.at || -999) > 240) { sl.at = simTick; RD.fly = { sl, t0: simTick }; RD.flights++; PF.jumped = false; SFX.chime(0.7); burst(psSparkle, P.x, P.fy + 1, P.z, 22, 2.2, 2.4, 0.9);
+    if (al > -1.8 && al < 2.2 && la < 3.3 && simTick - (sl.at || -999) > 240) {
+      // r58: a sling can be declined. Run onto the mark and it throws at once; walk on and the boughs creak for a breath: step off and they ease.
+      if (Math.hypot(P.vx, P.vz) < 6.2) { sl.wind = (sl.wind || 0) + 1; if (sl.wind === 2) { SFX.creak(); if (!RD.toldW) { RD.toldW = 1; showCaption('The boughs draw back. Stand fast to be thrown; step off to walk.', 2600); } } if (sl.wind < 66) break; }
+      sl.wind = 0; sl.at = simTick; RD.fly = { sl, t0: simTick }; RD.flights++; PF.jumped = false; SFX.chime(0.7); burst(psSparkle, P.x, P.fy + 1, P.z, 22, 2.2, 2.4, 0.9);
       if (!RD.told) { RD.told = 1; showCaption('The bough-sling throws you up the road.', 2600); } rdBeat('sling', 'bough-sling', sl.x, sl.z); break; }
+    else if (sl.wind) { sl.wind = 0; RD.declined = (RD.declined || 0) + 1; }
   }
   for (let i = 0; i < RD.stations.length; i++) { const st = RD.stations[i], d = Math.hypot(P.x - st.x, P.z - st.z);
     if (d < 5 && simTick - (st.at || -99999) > 1800) { st.at = simTick; swelterT = 0; if (P.hearts > 0 && P.hearts < P.maxHearts) { P.hearts = Math.min(P.maxHearts, P.hearts + 1); SFX.relief && SFX.relief(); burst(psSparkle, P.x, P.fy + 1, P.z, 12, 1, 1.2, 1); }
@@ -64572,7 +64647,7 @@ function rdTick() {
   for (const p of RD.pearls) { if (p.got) continue; const dx = P.x - p.x, dz = P.z - p.z; if (dx > 4 || dx < -4 || dz > 4 || dz < -4) continue;
     if (p.jar && !p.jar.open) continue;
     if (Math.hypot(dx, dz) < (p.air ? 3.4 : 1.5) && Math.abs(P.fy + 0.9 - p.y) < (p.air ? 5 : p.kind === 'jump' ? 1.0 : 2.2)) { p.got = true; p.m.visible = false; RD.got++; took = true; SFX.pickup(); burst(psSparkle, p.x, p.y, p.z, 10, 1.4, 1.2, 0.7); rdBeat('pearl', p.kind, p.x, p.z); } }
-  if (took) { rdCount(); SAVE.rd = SAVE.rd || { p: '', paid: 0 }; SAVE.rd.p = rdSaveBits(); if (!RD.fly) storeSave(); }
+  if (took) { rdCount(); SAVE.rd = SAVE.rd || { p: '', paid: 0 }; SAVE.rd.p2 = rdSaveBits(); if (!RD.fly) storeSave(); }
   for (const q of RD.people) { const d = Math.hypot(P.x - q.x, P.z - q.z); if (!q.seen && d < 20) { q.seen = true; rdBeat('person', q.id, q.x, q.z); }
     if (q.id === 'rdcounter' && d < 5 && SAVE.rd && RD.got > (SAVE.rd.paid || 0)) { const n = RD.got - (SAVE.rd.paid || 0); SAVE.rd.paid = RD.got; P.salt += n; SAVE.salt = P.salt; P.hearts = P.maxHearts; storeSave(); SFX.chestOpen();
       showCaption('Marre counts ' + n + ' pearls: ' + n + ' salt, and cold water. ' + (RD.got >= RD.pearls.length ? 'Every year the river ran.' : RD.got + ' of ' + RD.pearls.length + ' of the river\u2019s years.'), 4200); rdBeat('pay', 'pearl-counter', q.x, q.z); } }
@@ -64591,23 +64666,35 @@ window.__telemetryHooks.push(T => { T.road = { on: RD.on, stations: RD.stations.
 /* ═══════════════════ r57 — THE SHADEFAN: A MOUNT FOR THE FOREST ROAD (cycle 27, lane bet/mount) ═══════════════════
    A tall running bird of the burnt pinewood that carries its own shade: a fan of tail plumes it holds over its rider at a walk and a trot,
    and lays flat behind it at the gallop (so the sun still counts when he hurries, and the fan is real shade when he does not).
-   It waits at the forest camp (250,60). Hold out a hand, and it is his: SAVE.mt = { o: 1 } (additive; old saves load unchanged).
+   Her first meeting, her voice and her manners are r59-fanroad. SAVE.mt = { o, t, x, z } (additive; old saves load unchanged).
    Riding replaces tickPlayerBody (not tickPlayer: every wrapper, the clocks and the press buffers still run) and sets P from the bird.
-     stick = heading (turn radius grows with speed) · sprint = gallop · jump = leap · roll = get down · sword = vault off into the swing
-     · compass press on foot with her out of reach = whistle (she also follows by herself, and is never further than a call away).
+     stick = heading (turn radius grows with speed) · sprint = gallop, and held straight in open country she stretches out (RUN) · jump = leap ·
+     roll = get down · sword = vault off into the swing · compass press on foot = whistle: she runs in from off-screen anywhere on the mainland.
+   WHERE SHE GOES: everywhere on the mainland he can walk. mtZone(x,z) (MT.zone) names every place she will not: room, sea, cave, mountain, court,
+     cedar, deck. At one she balks with a line (MT.says), and if he keeps pushing she lets him down there. frArena() (any guardian awake) sets him
+     down; so do a door, a boat, a film, a dialogue, and anything that moves him over 2.5 m. She reads height only through groundH/supportYAt:
+     hops lips, halts at a drop over 1.5 m (a leap press still clears it), pitches with the hill.
    Camera: writes CAM.dist/yaw/pitch BEFORE the chain, so the pose goes through the base rig and r20's lens like every other rig.
-   MT  .off .owned .riding .x .z .y .heading .spd · mtMount() mtDismount() mtCall() · __fmDebug.mount() · __fm.mount · `?mount=0` removes her. */
+   MT  .off .owned .riding .x .z .y .heading .spd .fan · hooks r59 fills: .voice(kind,v) .foot(side,gallop) .wild(step) .meet() · film pose: .film
+     .fanWant 0..1 .reach .tall .tilt .sing .ribbon · mtMount() mtDismount(why) mtCall() · __fmDebug.mount(x?,z?) · __fm.mount · `?mount=0` removes her. */
 const MT = { off: true, owned: false, riding: false, x: 246, z: 56, y: 0, heading: 1.2, spd: 0, vy: 0, air: false, turn: 0, skid: 0, balk: 0, stuckT: 0, side: 1, ph: 0, seatK: 0, camK: 0, camD: 4.6, fan: 1, lean: 0, pitch: 0,
-  land: 0, come: 0, placed: false, met: 0, bow: 0, lineAt: -9999, T: { n: { mounts: 0, dismounts: 0, calls: 0, balks: 0, jumps: 0, steps: 0 } }, GAL: 13.5, TROT: 7.2 };
+  land: 0, come: 0, placed: false, met: 0, bow: 0, lineAt: -9999, T: { n: { mounts: 0, dismounts: 0, calls: 0, balks: 0, jumps: 0, steps: 0 } }, GAL: 13.5, TROT: 7.2, RUN: 19.5, hop: 0, push: 0 };
 function mtMount() {}
 function mtDismount() {}
 function mtCall() {}
 if (!LEGACY && typeof HK_MAT !== 'undefined' && HK_MAT && QS.get('mount') !== '0') (function () {
   MT.off = false;
-  const T = MT.T, N = T.n, CAMP = { x: 246, z: 56 }, WEST = 192;
+  const T = MT.T, N = T.n, CAMP = { x: 246, z: 56 };
+  /* dust as she kicks it: forty-eight faceted puffs in the ground's own paint, one draw */
+  const NP = 48, pf = [], pmesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.78, depthWrite: false }), NP), pM = new THREE.Matrix4(), pC = new THREE.Color(); let pn = 0, plive = 0;
+  pmesh.frustumCulled = false; pmesh.visible = false; pmesh.userData.lensOff = true; pmesh.setColorAt(0, pC); scene.add(pmesh); for (let i = 0; i < NP; i++) pf.push({ t: 9, l: 1, x: 0, y: 0, z: 0, u: 0, v: 0, w: 0, s: 0, r: 0 });
+  function puff(x, y, z, u, v, w, s, l) { const q = pf[pn], c = groundColor(x, z, y) || _gc; pC.setRGB(Math.min(1, c[0] * 0.75 + 0.26), Math.min(1, c[1] * 0.75 + 0.23), Math.min(1, c[2] * 0.75 + 0.18)); pmesh.setColorAt(pn, pC); pmesh.instanceColor.needsUpdate = true; pn = (pn + 1) % NP; q.t = 0; q.l = l; q.x = x; q.y = y; q.z = z; q.u = u; q.v = v; q.w = w; q.s = s; q.r = Math.random() * 6; plive = 1; }
+  function puffs(dt) { if (!plive) { pmesh.visible = false; return; } plive = 0; pmesh.visible = true; for (let i = 0; i < NP; i++) { const q = pf[i]; q.t += dt; const k = q.t / q.l; if (k >= 1) { pM.makeScale(0, 0, 0); pmesh.setMatrixAt(i, pM); continue; } plive = 1; const e = Math.exp(-dt * 2.6); q.u *= e; q.w *= e; q.v = q.v * e; q.x += q.u * dt; q.y += q.v * dt; q.z += q.w * dt; const c = q.s * (0.35 + 0.65 * Math.min(1, k * 3)) * (1 - k * k); pM.makeRotationY(q.r + k); pM.scale(_v.set(c, c * 0.72, c)); pM.setPosition(q.x, q.y + c * 0.4, q.z); pmesh.setMatrixAt(i, pM); } pmesh.instanceMatrix.needsUpdate = true; }
+  const _v = new THREE.Vector3();
+  const kickUp = (x, y, z, n, sp) => { for (let i = 0; i < n; i++) { const a = i / n * TAU + Math.random(); puff(x + Math.sin(a) * 0.2, y, z + Math.cos(a) * 0.2, Math.sin(a) * sp, 0.4 + Math.random() * 0.5, Math.cos(a) * sp, 0.22 + Math.random() * 0.16, 0.6 + Math.random() * 0.3); } };
   /* ───────── the body: one skinned hide on r6's kit ───────── */
   const REST = { root: [null, 0, 0, 0], body: ['root', 0, 1.30, 0], neck1: ['body', 0, 1.50, 0.60], neck2: ['neck1', 0, 1.86, 0.77], head: ['neck2', 0, 2.22, 0.75], jaw: ['head', 0, 2.285, 0.90], cr: ['head', 0, 2.44, 0.76],
-    fan0: ['body', 0, 1.42, -0.78], fan1: ['fan0', 0, 1.94, -0.84], fan2: ['fan1', 0, 2.66, -0.93], wgL: ['body', -0.38, 1.47, 0.22], wgR: ['body', 0.38, 1.47, 0.22] };
+    fan0: ['body', 0, 1.42, -0.78], fan1L: ['fan0', -0.05, 1.94, -0.84], fan2L: ['fan1L', -0.10, 2.66, -0.93], fan1R: ['fan0', 0.05, 1.94, -0.84], fan2R: ['fan1R', 0.10, 2.66, -0.93], wgL: ['body', -0.38, 1.47, 0.22], wgR: ['body', 0.38, 1.47, 0.22] };
   for (const [s, k] of [['L', -1], ['R', 1]]) Object.assign(REST, { ['hp' + s]: ['body', k * 0.20, 1.12, -0.02], ['kn' + s]: ['hp' + s, k * 0.22, 0.84, 0.20], ['ak' + s]: ['kn' + s, k * 0.21, 0.44, -0.14], ['ft' + s]: ['ak' + s, k * 0.21, 0.07, 0.02] });
   const names = Object.keys(REST);
   const A = { body: [0.80, 0.74, 0.62], belly: [0.93, 0.89, 0.79], back: [0.62, 0.58, 0.52], wing: [0.33, 0.38, 0.43], dark: [0.17, 0.17, 0.21], beak: [0.95, 0.63, 0.22], beak2: [0.80, 0.44, 0.16], leg: [0.80, 0.58, 0.30], fan: [0.12, 0.34, 0.37], fan2: [0.20, 0.50, 0.47],
@@ -64659,7 +64746,7 @@ if (!LEGACY && typeof HK_MAT !== 'undefined' && HK_MAT && QS.get('mount') !== '0
     for (let i = -4; i <= 4; i++) { if (!i) continue;      /* no plume down the middle: the rider is seen from behind between the quills */
       const a = i * 0.215 + Math.sign(i) * 0.05, L = 2.1 - Math.abs(i) * 0.08, d = [Math.sin(a), Math.cos(a), -0.10], u = [Math.cos(a), -Math.sin(a), 0], rings = [];
       for (let j = 0; j <= 9; j++) { const t = j / 9, wd = j === 9 ? 0.004 : 0.013 + 0.175 * hkSS(0.56, 0.78, t) * (1 - 0.4 * hkSS(0.82, 1, t));
-        const w = t < 0.3 ? { fan0: 1 - t / 0.3, fan1: t / 0.3 } : t < 0.72 ? { fan1: 1 - (t - 0.3) / 0.42, fan2: (t - 0.3) / 0.42 } : { fan2: 1 };
+        const F1 = 'fan1' + (i < 0 ? 'L' : 'R'), F2 = 'fan2' + (i < 0 ? 'L' : 'R'), w = t < 0.12 ? { fan0: 1 - t / 0.12, [F1]: t / 0.12 } : t < 0.72 ? { [F1]: 1 - (t - 0.12) / 0.6, [F2]: (t - 0.12) / 0.6 } : { [F2]: 1 };
         const eye = Math.abs(t - 0.80) < 0.09, c = eye ? A.tip : t > 0.92 ? A.fan2 : mix3(A.fan, A.fan2, hkSS(0.1, 0.75, t) * (i % 2 ? 0.9 : 0.5));
         rings.push({ c: [d[0] * L * t, 1.42 + d[1] * L * t, -0.80 + d[2] * L * t - Math.abs(i) * 0.012], u, v: [0, 0, 1], ru: wd, rv: 0.014, col: t < 0.55 ? A.trim : c, colf: (ang, p, cc) => Math.abs(Math.cos(ang)) < 0.3 && t > 0.1 ? mix3(cc, A.trim, 0.55) : cc, w }); }
       hkLoft(g, rings, 8, { cap0: true, cap1: true });
@@ -64687,7 +64774,7 @@ if (!LEGACY && typeof HK_MAT !== 'undefined' && HK_MAT && QS.get('mount') !== '0
   const geo = hkFinish(make(), idx), hide = skin(geo, HK_MAT), line = skin(geo, HK_LINE), rgeo = hkFinish(makeRibbon(), idx), rib = skin(rgeo, HK_MAT);
   const shadow = blobShadow(0.8); scene.add(shadow);
   const SC = 1.14; body.scale.setScalar(SC); G.visible = false; shadow.visible = false;
-  Object.assign(MT, { g: G, bones, hide, line, rib, scale: SC });
+  Object.assign(MT, { g: G, camp: CAMP, bones, hide, line, rib, scale: SC });
   if (typeof lensBlocker === 'function' && LENS.on) lensBlocker(add => { if (G.visible && !MT.riding) add(MT.x, MT.y + 1.1, MT.z, 0.55); });
 
   /* ───────── Wick in the saddle ───────── */
@@ -64695,221 +64782,299 @@ if (!LEGACY && typeof HK_MAT !== 'undefined' && HK_MAT && QS.get('mount') !== '0
     hipL: [-1.05, 0, -0.72], kneeL: [1.25, 0, 0], footL: [0.25, 0, 0], hipR: [-1.05, 0, 0.72], kneeR: [1.25, 0, 0], footR: [0.25, 0, 0] });
   HK.states.mtRide = (ch, c, o) => { o.set(RIDE); const I = HK_I, k = c.g || 0, b = c.bob || 0;
     o[I.torso] += 0.16 * k + b * 0.10 - (c.rear || 0) * 0.10; o[I.chest] += 0.10 * k + b * 0.06; o[I.head] -= 0.30 * k + b * 0.08; o[I.shL] -= 0.2 * k - b * 0.1; o[I.shR] -= 0.2 * k - b * 0.1; o[I.elL] -= b * 0.15; o[I.elR] -= b * 0.15;
-    o[I.torso + 2] -= (c.lean || 0) * 0.5; o[I.head + 2] += (c.lean || 0) * 0.4; o[I.kneeL] += b * 0.12; o[I.kneeR] += b * 0.12; if (c.air) { o[I.torso] += 0.2; o[I.hipL] += 0.25; o[I.hipR] += 0.25; } };
+    o[I.head + 1] += (c.look || 0) * 0.7; o[I.torso + 2] -= (c.lean || 0) * 0.5; o[I.head + 2] += (c.lean || 0) * 0.4; o[I.kneeL] += b * 0.12; o[I.kneeR] += b * 0.12; if (c.air) { o[I.torso] += 0.2; o[I.hipL] += 0.25; o[I.hipR] += 0.25; } };
   HK.fades.mtRide = 0.14;
 
   /* ───────── the mover: one body of rules for the ridden bird and the bird that follows ───────── */
   const angD = (a, b) => { let d = (a - b) % TAU; if (d > Math.PI) d -= TAU; if (d < -Math.PI) d += TAU; return d; };
-  const noGo = (x, z) => x < WEST || x > FW.x1 - 4 || z < FW.z0 + 3 || z > FW.z1 - 3 || Math.hypot(x - H3.x, z - H3.z) < H3.r + 5 || !!roomAt(x, z);
-  function blocked(px, pz) { if (noGo(px, pz) || worldSolidAt(px, pz) || wet(px, pz)) return true; const fy = MT.y + 0.2, c = collide(px, pz, 0.5, fy); if (Math.hypot(c[0] - px, c[1] - pz) > 0.05) return true; const s = supportYAt(px, pz, fy); return s > MT.y + 0.85 || s < MT.y - 3; }
-  const wet = (x, z) => typeof flooded === 'function' && flooded() && waterDepthAt(x, z) > 0.8;      /* after the flood the Silverrun runs again: she wades to her hocks and no deeper */
+  /* WHERE SHE WILL NOT GO: every roof, chamber, boat-shore and guardian's ring the mainland knows, in one place. A key, or null for open country. */
+  function mtZone(x, z) {
+    if ((x > 300 && z < -30) || roomAt(x, z)) return 'room';
+    if (x < -94) return 'sea';
+    if (z > 112 && x < 100 && inGrottoAt(x, z)) return 'cave';
+    if (x > 1880 && z > 1130) {
+      if (Math.hypot(x - BASIN.x, z - BASIN.z) < BASIN.r || inHollowAt(x, z) || areaAt(x, z) === 'stair') return 'mountain';
+      if (!STAG.defeated && Math.hypot(x - K_ARENA.x, z - K_ARENA.z) < K_ARENA.r + 2) return 'court';
+    }
+    if (Math.hypot(x - CEDAR.x, z - CEDAR.z) < CEDAR.r1 + 0.5) return 'cedar';
+    if (typeof MK !== 'undefined' && MK.live && MK.deckY(x, z) > groundH(x, z) + 0.5) return 'deck';
+    return null;
+  }
+  const SAYS = { cave: 'She will not put her fan under a roof of stone. She waits.', mountain: 'She will go no nearer the basin. The mountain is yours.', court: 'Her crest goes up. The court is for you, not for her.', cedar: 'The door is too low for a fan. She waits.', deck: 'She tries the boards with one foot, and takes it back.', sea: 'She will not leave the shore.', water: 'She will wade to her hocks and no deeper.', drop: 'She looks over the edge, and then at you.' };
+  const deepAt = (x, z, m) => typeof flooded === 'function' && flooded() && (waterDepthAt(x, z) > m || (x > 100 && riverWet() && riverDepthAt(x, z) > m)), wet = (x, z) => deepAt(x, z, MT.riding || x < 100 ? 0.8 : 2.1);      /* after the flood the Silverrun runs again: with him up she wades to her hocks and no deeper; coming to him by herself she will breast a river */
+  function blocked(px, pz) { if (mtZone(px, pz) || worldSolidAt(px, pz) || wet(px, pz)) return true; const c = collide(px, pz, 0.5, MT.y + 0.2); return Math.hypot(c[0] - px, c[1] - pz) > 0.05; }
+  /* a whisker: how far this line stays open, and what ends it. The ground is judged step by step, so a long hill is a hill and a lip is a lip. */
+  const HIT = { d: 99, k: null };
+  function ray(a, L, fast) {
+    const sx = Math.sin(a), cz = Math.cos(a), n = Math.max(2, Math.ceil(L / (fast ? 1.3 : 0.8))), st = L / n; let h0 = MT.y; HIT.d = 99; HIT.k = null;
+    for (let i = 1; i <= n; i++) { const d = st * i, x = MT.x + sx * d, z = MT.z + cz * d, k = mtZone(x, z); if (k) { HIT.k = k; HIT.d = d; return HIT; } if (wet(x, z)) { HIT.k = 'water'; HIT.d = d; return HIT; }
+      if (worldSolidAt(x, z)) { HIT.k = 'wall'; HIT.d = d; return HIT; } const c = collide(x, z, 0.5, h0 + 0.2); if (Math.hypot(c[0] - x, c[1] - z) > 0.05) { HIT.k = 'wall'; HIT.d = d; return HIT; }
+      const s = supportYAt(x, z, h0 + 0.2), ds = s - h0; if (ds > Math.max(0.85, 1.35 * st)) { HIT.k = 'wall'; HIT.d = d; return HIT; } if (-ds > Math.max(1.5, 1.5 * st)) { HIT.k = 'drop'; HIT.d = d; return HIT; } h0 = s; }
+    return HIT;
+  }
+  function voice(k, v) { if (MT.voice && Math.hypot(P.x - MT.x, P.z - MT.z) < 60) MT.voice(k, v); }
   function mtStep(wh, has, target, jump, jumpHeld) {
-    const M = MT, sp01 = clamp(M.spd / M.GAL, 0, 1); let d = has ? angD(wh, M.heading) : 0;
-    if (has && Math.abs(d) > 2.2 && M.spd > 6.5 && !M.air && M.skid <= 0) { M.skid = 0.5; SFX.scuff(); burst(psDust, M.x + Math.sin(M.heading) * 0.8, M.y + 0.1, M.z + Math.cos(M.heading) * 0.8, 14, 2.6, 1.0, 0.5); rumble({ duration: 80, strong: 0.2, weak: 0.3 }, 'mtSkid'); }
+    const M = MT, sp01 = clamp(M.spd / M.GAL, 0, 1.3); let d = has ? angD(wh, M.heading) : 0; M.steer = d;
+    const kick = n => { const fx = Math.sin(M.heading), fz = Math.cos(M.heading); kickUp(M.x + fx * 0.8, M.y + 0.1, M.z + fz * 0.8, n >> 1, 2.6); };
+    if (((has && Math.abs(d) > 2.2 && M.spd > 6.5) || (!has && M.spd > 9.5)) && !M.air && M.skid <= 0) { M.skid = has ? 0.5 : 0.42; SFX.scuff(); if (M.riding) voice('huff', 1); kick(12); rumble({ duration: 80, strong: 0.2, weak: 0.3 }, 'mtSkid'); }
     if (M.skid > 0) { M.skid -= DT; target = 0; if (M.spd < 1.2) M.skid = 0; }
-    /* whiskers: a trunk or a rock ahead bends her line before she meets it */
-    let avoid = 0;
-    if (M.spd > 1.2 && !M.air) { const L = 1.6 + M.spd * 0.30, h = M.heading; let hit = [9, 9, 9];
-      for (let r = 0; r < 3; r++) { const a = h + (r - 1) * 0.34; for (let q = 1; q <= 3; q++) { const dd = L * q / 3 * (r === 1 ? 1 : 0.85); if (blocked(M.x + Math.sin(a) * dd, M.z + Math.cos(a) * dd)) { hit[r] = q; break; } } }
-      if (hit[1] < 9) { if (!M.avoidWas) M.side = hit[2] < hit[0] ? -1 : hit[0] < hit[2] ? 1 : d > 0.05 ? 1 : d < -0.05 ? -1 : M.side; avoid = M.side * (hit[1] === 1 ? 1.9 : 1.2); if (hit[0] < 3 && hit[2] < 3 && hit[1] === 1) target = Math.min(target, 3.5); }
-      else if (hit[0] < 3 && hit[2] === 9) avoid = 0.7; else if (hit[2] < 3 && hit[0] === 9) avoid = -0.7;
+    /* whiskers: a trunk or a rock ahead bends her line before she meets it; an edge, a deep water or a door ahead stops her */
+    let avoid = 0; M.stop = null;
+    if ((M.spd > 1.0 || target > 0) && !M.air) { const L = 1.7 + M.spd * 0.34, h = M.heading, w = 0.34 - 0.12 * clamp(sp01, 0, 1); ray(h, L); const c = HIT.d, ck = HIT.k; ray(h - w, L * 0.85, 1); const l = HIT.d; ray(h + w, L * 0.85, 1); const r = HIT.d;
+      if (c < 99) { if (!M.avoidWas) M.side = r < l ? -1 : l < r ? 1 : d > 0.05 ? 1 : d < -0.05 ? -1 : M.side; const near = clamp(1 - (c - 1) / L, 0, 1); avoid = M.side * lerp(1.1, 2.1, near);
+        if (ck !== 'wall') { avoid *= (ck !== 'drop' && ck !== 'water') || (l < 99 && r < 99) ? 0 : 0.5; if (c < 1.0 + M.spd * M.spd / 62) M.stop = ck; } else if (l < 99 && r < 99 && c < 2.2 + M.spd * 0.1) target = Math.min(target, 3.5); }
+      else if (l < 99 && r === 99) avoid = 0.6; else if (r < 99 && l === 99) avoid = -0.6;
       M.avoidWas = avoid !== 0; if (avoid) T.avoid = (T.avoid || 0) + 1; }
-    const maxTurn = (M.air ? 0.3 : 1) * lerp(4.4, 1.5, sp01) * (M.skid > 0 ? 1.6 : 1);
-    const want = clamp(d * 5.5, -maxTurn, maxTurn) + avoid * lerp(2.6, 1.5, sp01);
+    const maxTurn = (M.air ? 0.3 : 1) * lerp(4.6, 1.5, clamp(sp01, 0, 1)) * (sp01 > 1 ? 0.92 : 1) * (M.skid > 0 ? 1.6 : 1);
+    const want = clamp(d * 5.5, -maxTurn, maxTurn) + avoid * lerp(2.6, 1.6, clamp(sp01, 0, 1));
     M.turn += (want - M.turn) * Math.min(1, DT * (M.air ? 3 : 10)); M.heading = (M.heading + M.turn * DT) % TAU;
     const fx = Math.sin(M.heading), fz = Math.cos(M.heading), g0 = M.y;
     if (!M.air) {
-      const slope = (groundH(M.x + fx * 1.6, M.z + fz * 1.6) - g0) / 1.6; if (slope > 0.32) target *= 1 - clamp((slope - 0.32) * 1.4, 0, 0.72);
-      if (M.spd > 0.3 || target > 0) { const L = 1.3 + M.spd * 0.2, ax = M.x + fx * L, az = M.z + fz * L; if (g0 - supportYAt(ax, az, g0) > 2.6 || wet(ax, az) || noGo(ax, az)) { if (M.balk <= 0 && M.spd > 2) { N.balks++; SFX.scuff(); burst(psDust, M.x + fx * 0.7, M.y + 0.1, M.z + fz * 0.7, 10, 2, 0.9, 0.45); } M.balk = 0.5; target = 0; M.spd = Math.max(0, M.spd - 34 * DT); } }
-      const acc = target > M.spd ? (M.spd < M.TROT ? 12 : 7) : (M.skid > 0 ? 24 : has ? 9 : 11);
+      const slope = (groundH(M.x + fx * 1.6, M.z + fz * 1.6) - g0) / 1.6; if (slope > 0.42) target *= 1 - clamp((slope - 0.42) * 1.2, 0, 0.62);
+      if (M.stop) { if (M.balk <= 0 && M.spd > 2) { N.balks++; SFX.scuff(); voice('balk'); kick(9); } M.balk = 0.5; target = 0; M.spd = Math.max(0, M.spd - 34 * DT); }
+      const acc = target > M.spd ? (M.spd < M.TROT ? 14 : M.spd < M.GAL ? 9 : 4.5) : (M.skid > 0 ? 24 : has ? 9 : 11);
       M.spd += clamp(target - M.spd, -acc * DT, acc * DT);
     }
     if (M.balk > 0) M.balk -= DT;
     const want2 = M.spd * DT, nx = M.x + fx * want2, nz = M.z + fz * want2;
     if (want2 > 0.0005) {
       const c = collide(nx, nz, 0.5, M.y), r = resolveSolid(M.x, M.z, c[0], c[1]); let mx = r[0], mz = r[1];
-      if (!M.air && supportYAt(mx, mz, M.y) > M.y + 0.8) { mx = M.x; mz = M.z; }
-      if (noGo(mx, mz) && !noGo(M.x, M.z)) { mx = M.x; mz = M.z; }
+      if (supportYAt(mx, mz, M.y) > M.y + (M.air ? 1.3 : 0.8)) { mx = M.x; mz = M.z; }
+      if ((mtZone(mx, mz) && !mtZone(M.x, M.z)) || (wet(mx, mz) && !wet(M.x, M.z))) { mx = M.x; mz = M.z; }
       const moved = Math.hypot(mx - M.x, mz - M.z);
       if (moved < want2 * 0.55) { M.spd *= 0.9; M.stuckT += DT; if (M.stuckT > 0.25) M.heading += M.side * 2.6 * DT; } else M.stuckT = Math.max(0, M.stuckT - DT * 2);
       M.x = mx; M.z = mz;
     } else M.stuckT = Math.max(0, M.stuckT - DT);
-    /* the leap */
+    /* the leap; and the small hop she makes of any lip on her own */
     const sup = supportYAt(M.x, M.z, M.y);
     if (M.air) { M.vy -= 22 * DT * (M.vy > 0 && !jumpHeld ? 1.9 : 1); M.y += M.vy * DT;
-      if (M.vy <= 0 && M.y <= sup) { M.y = sup; M.air = false; M.land = 1; const hard = M.vy < -8; M.vy = 0; SFX.land(hard); burst(psDust, M.x, M.y + 0.08, M.z, hard ? 16 : 10, 2.2, 0.9, 0.45); if (M.riding) rumble({ duration: 60, strong: 0.3, weak: 0.2 }, 'mtLand'); } }
-    else if (M.y > sup + 0.45) { M.air = true; M.vy = 0; }
-    else { M.y = sup; if (jump) { M.air = true; M.vy = 7.6; N.jumps++; SFX.jump(); burst(psDust, M.x, M.y + 0.08, M.z, 8, 1.8, 0.8, 0.4); } }
-    if (M.land > 0) M.land = Math.max(0, M.land - DT * 3.2);
-    /* footfalls: two to a stride, heard and seen */
-    if (!M.air && M.spd > 0.6) { const f = lerp(1.15, 2.45, clamp(M.spd / M.GAL, 0, 1)), p0 = M.ph; M.ph += DT * TAU * f;
+      if (M.vy <= 0 && M.y <= sup) { M.y = sup; M.yv = sup; M.air = false; M.land = 1; const hard = M.vy < -8; M.vy = 0; SFX.land(hard); if (M.riding) voice('huff', hard ? 1 : 0.6); kickUp(M.x, M.y + 0.08, M.z, hard ? 9 : 6, 3); if (M.riding) rumble({ duration: 60, strong: 0.3, weak: 0.2 }, 'mtLand'); } }
+    else if (M.y > sup + 0.6) { M.air = true; M.vy = 0; }
+    else { if (Math.abs(sup - M.y) > 0.22 && M.spd > 2 && M.hop <= 0) { M.hop = 1; N.hops = (N.hops || 0) + 1; } M.y = sup; if (jump) { M.air = true; M.vy = 7.6; M.yv = M.y; N.jumps++; SFX.jump(); kickUp(M.x, M.y + 0.08, M.z, 4, 1.8); } }
+    if (M.land > 0) M.land = Math.max(0, M.land - DT * 3.2); if (M.hop > 0) M.hop = Math.max(0, M.hop - DT * 3.4);
+    /* footfalls: two to a stride, by what is under them, heard and seen */
+    if (!M.air && M.spd > 0.6) { const f = lerp(1.15, 2.45, clamp(M.spd / M.GAL, 0, 1)) + 0.4 * clamp((M.spd - M.GAL) / 6, 0, 1), p0 = M.ph; M.ph += DT * TAU * f;
       if (Math.floor(p0 / Math.PI) !== Math.floor(M.ph / Math.PI)) { N.steps++; const sd = Math.floor(M.ph / Math.PI) % 2 ? 1 : -1, gal = M.spd > 9.5;
-        if (G.visible && Math.hypot(P.x - M.x, P.z - M.z) < 30) { SFX.step(false); if (gal && AC) noiseBurst(AC.currentTime, 0.07, 0.035, 140, 60, 0.9, 'lowpass'); if (M.spd > 4) burst(psDust, M.x + fz * sd * 0.18 - fx * 0.3, M.y + 0.06, M.z - fx * sd * 0.18 - fz * 0.3, gal ? 5 : 2, gal ? 1.6 : 1.0, 0.7, gal ? 0.42 : 0.3); } } }
-    M.lean += (clamp(-M.turn * M.spd * 0.05, -0.42, 0.42) - M.lean) * Math.min(1, DT * 7);
+        if (G.visible && Math.hypot(P.x - M.x, P.z - M.z) < 34) { if (MT.foot) MT.foot(sd, gal); else SFX.step(false); if (M.spd > 4) { const px = M.x + fz * sd * 0.2 - fx * 0.35, pz = M.z - fx * sd * 0.2 - fz * 0.35; if (gal) for (let i = 0; i < 4; i++) { const f = M.spd * (0.92 - i * 0.16), o = (i % 2 ? -0.4 : 1) * sd * (0.9 + Math.random() * 1.6); puff(px, M.y + 0.03, pz, fx * f + fz * o, 0.5 + Math.random() * 0.9, fz * f - fx * o, 0.12 + 0.10 * sp01 + i * 0.045, 0.5 + i * 0.07 + Math.random() * 0.15); } else puff(px, M.y + 0.03, pz, -fx, 0.3, -fz, 0.13, 0.45); } if (gal && M.riding) rumble({ duration: 22, strong: 0.06, weak: 0.05 }, 'mtStep'); } } }
+    M.lean += (clamp(-M.turn * M.spd * 0.055, -0.46, 0.46) - M.lean) * Math.min(1, DT * 7);
   }
-  function inForest() { return P.x > 150 && P.x < FW.x1 + 40 && P.z > FW.z0 - 20 && P.z < FW.z1 + 20 && !roomAt(P.x, P.z); }
-  function place(x, z) { MT.x = x; MT.z = z; MT.y = supportYAt(x, z, groundH(x, z) + 0.5); MT.spd = 0; MT.air = false; MT.vy = 0; MT.turn = 0; MT.stuckT = 0; }
+  /* he is on the mainland, on his own feet, under the sky: she can be with him */
+  function onLand() { return P.x > -94 && !P.sailing && !P.skiffing && !P.skPunting && !roomAt(P.x, P.z) && !(P.x > 300 && P.z < -30); }
+  function place(x, z) { MT.x = x; MT.z = z; MT.y = supportYAt(x, z, groundH(x, z) + 0.5); MT.yv = MT.y; MT.spd = 0; MT.air = false; MT.vy = 0; MT.turn = 0; MT.stuckT = 0; }
   function say(t, ms) { if (simTick - MT.lineAt < 240) return; MT.lineAt = simTick; showCaption(t, ms || 4200); }
   function keysLine() { const d = typeof CN !== 'undefined' ? CN.dev : 'kbd'; return d === 'touch' ? 'PUSH THE STICK FAR to gallop · JUMP leaps · ROLL gets down' : d === 'pad' ? '○ gallop · □ leap · R1 gets down · △ calls her' : 'SHIFT gallop · SPACE leap · Q gets down · L calls her'; }
-  function whistle() { if (!AC) return; const t = AC.currentTime; tone(1500, t, 0.16, 0.045, 'sine', null, 2100); tone(2000, t + 0.19, 0.24, 0.045, 'sine', null, 1500); }
-  function answer() { if (!AC) return; const t = AC.currentTime + 0.55; tone(820, t, 0.09, 0.04, 'triangle', null, 1250); tone(1050, t + 0.12, 0.12, 0.04, 'triangle', null, 760); }
+  /* out of his sight, with a clear run to him: over one shoulder of the lens, so she runs into the picture and not through it; nearer if the ground asks it */
+  const WINGS = [1.05, -1.05, 1.35, -1.35, 0.7, -0.7, 0.4, -0.4, 0];
+  function offstage(far) {
+    const o = { x: MT.x, z: MT.z, y: MT.y }, M_side = Math.random() < 0.5;
+    for (const R of [far, far * 0.7, far * 0.45, 9]) for (let i = 0; i < 9; i++) { const a = CAM.yaw + WINGS[i] * (M_side ? 1 : -1), x = P.x + Math.sin(a) * R, z = P.z + Math.cos(a) * R; if (blocked(x, z) || deepAt(x, z, 0.8)) continue;
+      place(x, z); const b = Math.atan2(P.x - x, P.z - z); ray(b, R - 1.5, 1); if (HIT.d < 99) continue; MT.heading = b; return true; }
+    MT.x = o.x; MT.z = o.z; MT.y = o.y; return false;
+  }
   mtMount = function (quiet) {
     if (MT.off || MT.riding || !MT.owned) return false;
-    MT.riding = true; MT.come = 0; MT.spd = Math.min(MT.spd, 2); N.mounts++; P.vx = P.vz = 0; P.st = 'idle'; PF.atkAt = PF.jumpAt = PF.dodgeAt = -99; PF.dodge = 0; LOCK.t = null; MT.fromX = P.x; MT.fromZ = P.z; MT.fromY = P.fy;
-    if (!quiet) { SFX.jump(); answer(); if (!SAVE.mt.t) { SAVE.mt.t = 1; storeSave(); ft2Teach(keysLine(), () => MT.T.far > 60, 14); } }
+    MT.riding = true; MT.come = 0; MT.act = null; MT.push = 0; MT.stretchT = 0; MT.spd = Math.min(MT.spd, 2); N.mounts++; P.vx = P.vz = 0; P.st = 'idle'; PF.atkAt = PF.jumpAt = PF.dodgeAt = -99; PF.dodge = 0; LOCK.t = null; MT.fromX = P.x; MT.fromZ = P.z; MT.fromY = P.fy; P.x = MT.x; P.z = MT.z;
+    if (!quiet) { SFX.jump(); voice('trill'); if (SAVE.mt && !SAVE.mt.t) { SAVE.mt.t = 1; storeSave(); ft2Teach(keysLine(), () => MT.T.far > 60, 14); } }
     return true;
   };
   mtDismount = function (why) {
     if (!MT.riding) return false;
     const h = MT.heading, cx = camera.position.x - MT.x, cz = camera.position.z - MT.z, rx = Math.cos(h), rz = -Math.sin(h), s0 = cx * rx + cz * rz >= 0 ? 1 : -1; let px = MT.x, pz = MT.z;
-    for (const s of [s0, -s0]) { const x = MT.x + rx * 1.25 * s, z = MT.z + rz * 1.25 * s, c = collide(x, z, 0.42, MT.y); if (!worldSolidAt(c[0], c[1]) && Math.hypot(c[0] - x, c[1] - z) < 0.5 && Math.abs(supportYAt(c[0], c[1], MT.y) - MT.y) < 1.2) { px = c[0]; pz = c[1]; break; } }
-    MT.riding = false; N.dismounts++; T.why = why || 'roll'; P.x = px; P.z = pz; P.fy = Math.max(supportYAt(px, pz, MT.y + 0.3), MT.air ? MT.y : -1e9); P.air = MT.air; P.jvy = 0; P.vx = P.vz = 0; P.st = 'idle'; P.heading = h; PF.x = px; PF.z = pz; PF.stepOff = 0;
+    MT.riding = false; N.dismounts++; T.why = why || 'roll'; MT.push = 0;
+    if (why === 'moved') { MT.spd = 0; MT.wait = 2.5; return true; }
+    for (const s of [s0, -s0]) { const x = MT.x + rx * 1.25 * s, z = MT.z + rz * 1.25 * s, c = collide(x, z, 0.42, MT.y); if (!worldSolidAt(c[0], c[1]) && !deepAt(c[0], c[1], 0.8) && Math.hypot(c[0] - x, c[1] - z) < 0.5 && Math.abs(supportYAt(c[0], c[1], MT.y) - MT.y) < 1.2) { px = c[0]; pz = c[1]; break; } }
+    P.x = px; P.z = pz; P.fy = Math.max(supportYAt(px, pz, MT.y + 0.3), MT.air ? MT.y : -1e9); P.air = MT.air; P.jvy = 0; P.vx = P.vz = 0; P.st = 'idle'; P.heading = h; PF.x = px; PF.z = pz; PF.stepOff = 0;
     MT.spd *= 0.4; MT.wait = 2.5; if (SAVE && SAVE.mt) { SAVE.mt.x = Math.round(MT.x); SAVE.mt.z = Math.round(MT.z); }
     return true;
   };
+  function canCall() { return !MT.off && MT.owned && !MT.riding && state === 'play' && onLand() && !mtZone(P.x, P.z) && !frArena() && !deepAt(P.x, P.z, 0.8); }
   mtCall = function () {
-    if (MT.off || !MT.owned || MT.riding || !inForest()) return false;
-    N.calls++; whistle(); answer(); const d = Math.hypot(P.x - MT.x, P.z - MT.z);
-    if (d > 42 || !G.visible) { const a0 = CAM.yaw; for (let i = 0; i < 12; i++) { const a = a0 + (i % 2 ? 1 : -1) * Math.ceil(i / 2) * 0.5, x = P.x + Math.sin(a) * 30, z = P.z + Math.cos(a) * 30; if (!blocked(x, z) && !wet(x, z)) { place(x, z); MT.heading = Math.atan2(P.x - x, P.z - z); break; } if (i === 11) place(P.x + 2, P.z + 2); } }
-    MT.come = 20; MT.wait = 0; return true;
+    if (!canCall()) return false;
+    N.calls++; if (MT.voice) { MT.voice('whistle'); MT.voice('call'); }
+    const d = Math.hypot(P.x - MT.x, P.z - MT.z); if (d > 42 || !G.visible) offstage(30);
+    MT.come = 20; MT.called = simTick; MT.near = 0; MT.wait = 0; MT.act = null; return true;
   };
   /* riding is a body-driver: the base tickPlayer still stamps the presses, runs the lock and the clocks; only the legs are hers */
   const body0 = tickPlayerBody;
   tickPlayerBody = function () {
     if (!MT.riding) return body0();
-    const M = MT;
-    if (P.st === 'hit') { mtDismount('thrown'); M.spd *= 0.3; return body0(); }
-    if (noGo(M.x, M.z) && Math.hypot(M.x - H3.x, M.z - H3.z) < H3.r + 5) { mtDismount('arena'); say('She will go no nearer the basin.'); return body0(); }
-    if (roomAt(P.x, P.z) || P.sailing) { mtDismount('door'); return body0(); }
+    const M = MT, slip = Math.hypot(P.x - M.x, P.z - M.z);
+    if (slip > 2.5) { mtDismount('moved'); return body0(); }      /* a faint, a film or a door took him somewhere else */
+    if (slip > 0.004 && !blocked(P.x, P.z)) { M.x = P.x; M.z = P.z; }      /* people and rings that push him push them both */
+    if (P.st === 'hit') {      /* at the gallop she carries him through one blow; a second soon after, or any at a walk, puts him on the ground */
+      if (M.spd > 8 && simTick - (M.carryT || -999) > 240) { M.carryT = simTick; P.st = 'idle'; P.hitT = 0; M.spd *= 0.6; M.land = 0.8; voice('balk'); N.carried = (N.carried || 0) + 1; }
+      else { mtDismount('thrown'); M.spd *= 0.3; voice('balk'); return body0(); } }
+    if (frArena()) { mtDismount('arena'); voice('balk'); return body0(); }
+    if (roomAt(P.x, P.z) || P.sailing || P.skiffing || P.skPunting) { mtDismount('door'); return body0(); }
+    const z0 = mtZone(M.x, M.z); if (z0) { mtDismount(z0); if (SAYS[z0]) say(SAYS[z0]); return body0(); }
     LOCK.t = null;
     let has = false, wh = M.heading, mag = 0;
     if (IN.mx || IN.my) { const cy = CAM.yaw, wx = -IN.my * -Math.sin(cy) + IN.mx * Math.cos(cy), wz = -IN.my * -Math.cos(cy) + IN.mx * -Math.sin(cy); mag = Math.min(1, Math.hypot(wx, wz)); if (mag > 0.12) { has = true; wh = Math.atan2(wx, wz); } }
-    const target = !has ? 0 : IN.sprintHeld ? M.GAL : mag < 0.5 ? 3.2 : M.TROT * Math.min(1, mag * 1.1);
+    /* three gaits, and a fourth she keeps for open country: held straight at the gallop she stretches out */
+    M.stretchT = has && IN.sprintHeld && M.spd > M.GAL - 1 && Math.abs(M.steer || 0) < 0.45 && Math.abs(M.turn) < 1.1 ? Math.min(3, (M.stretchT || 0) + DT) : Math.max(0, Math.min(M.stretchT || 0, 1.2) - DT * 2.5);
+    const target = !has ? 0 : IN.sprintHeld ? (M.stretchT > 0.7 ? M.RUN : M.GAL) : mag < 0.5 ? 3.2 : M.TROT * Math.min(1, mag * 1.1);
     const jump = simTick - PF.jumpAt <= FEEL.jumpBuf && !M.air; if (jump) PF.jumpAt = -99;
     mtStep(wh, has, target, jump, IN.jumpHeld);
-    if (M.x < WEST + 6 && has && Math.sin(wh) < -0.3) say('She plants her feet. A shadefan will not leave the trees.'); else if (M.balk > 0.45 && wet(M.x + Math.sin(M.heading) * 3, M.z + Math.cos(M.heading) * 3)) say('She will wade to her hocks and no deeper.');
+    /* she will not go in: a line, and if he keeps pushing she lets him down at the door */
+    if (M.stop && has && SAYS[M.stop]) { say(SAYS[M.stop]); const door = M.stop !== 'water' && M.stop !== 'drop' && M.stop !== 'sea'; M.push = door && M.spd < 2.5 ? M.push + DT : 0; if (M.push > 0.55) { mtDismount(M.stop); SFX.land(false); return; } } else M.push = Math.max(0, M.push - DT);
     P.x = M.x; P.z = M.z; P.fy = M.y; P.heading = M.heading; P.vx = Math.sin(M.heading) * M.spd; P.vz = Math.cos(M.heading) * M.spd; P.air = false; P.jvy = 0; P.st = 'idle'; P.sprint = false; PF.dodge = 0; PF.groundAt = simTick;
-    T.far = (T.far || 0) + M.spd * DT;
+    T.far = (T.far || 0) + M.spd * DT; T.top = Math.max(T.top || 0, M.spd);
     /* sun and shade are the same law in the saddle: her fan is shade while it is up (walk, trot, standing), and lies flat at the gallop */
     const sh = inShadeAt(P.x, P.z); P.prevShade = P.shade; P.shade = sh; if (!sh) P.everSun = true;
     if (sh && P.hearts < P.maxHearts && M.spd < 4 && simTick - FT.fightAt >= diffNow().calm) { P.healT++; if (P.healT >= 240) { P.healT = 0; P.hearts++; P.healTicks++; SFX.heal(); burst(psSparkle, P.x, P.fy + 2.0, P.z, 12, 0.9, 1.3, 0.9); } } else if (!sh) P.healT = 0;
-    if (IN.pulse && P.sword) doPulse0();
+    if (IN.pulse && P.sword) { doPulse0(); voice('coo'); }
     /* getting down: the roll press; the sword press vaults him off and the swing (or the talk, or the chest) happens on the ground next tick */
     if (simTick - PF.dodgeAt <= 2) { PF.dodgeAt = -99; mtDismount('roll'); SFX.land(false); }
     else if (simTick - PF.atkAt <= 1 && !M.air) { mtDismount('sword'); PF.atkAt = simTick; MT.noRide = simTick + 50; }
   };
-  const is0 = inShadeAt; inShadeAt = function (x, z) { if (MT.riding && MT.fan > 0.6 && Math.abs(x - MT.x) < 1.2 && Math.abs(z - MT.z) < 1.2) return true; return is0(x, z); };
-  let doPulse0 = doPulse; { const dp = doPulse; doPulse0 = dp; doPulse = function () { dp.apply(this, arguments); if (MT.owned && !MT.riding && state === 'play' && inForest() && Math.hypot(P.x - MT.x, P.z - MT.z) > 5) mtCall(); }; }
+  const is0 = inShadeAt; inShadeAt = function (x, z) { if (G.visible && MT.fan > 0.6 && Math.abs(x - MT.x) < 1.2 && Math.abs(z - MT.z) < 1.2 && (MT.riding || (MT.owned && MT.spd < 1))) return true; return is0(x, z); };
+  let doPulse0 = doPulse; { const dp = doPulse; doPulse0 = dp; doPulse = function () { dp.apply(this, arguments); if (MT.owned && !MT.riding && Math.hypot(P.x - MT.x, P.z - MT.z) > 5) mtCall(); }; }
   const ci = currentInteract; currentInteract = function () {
     const c = ci(); if (c || MT.riding || !G.visible || !P || P.air || simTick < (MT.noRide || 0)) return c;
-    if (Math.hypot(P.x - MT.x, P.z - MT.z) < 3.1 && Math.abs(P.fy - MT.y) < 1.5 && !MT.air) return MT.owned ? { id: 'mtRide', label: '✕ RIDE' } : { id: 'mtMeet', label: '✕ OFFER YOUR HAND' };
+    if (Math.hypot(P.x - MT.x, P.z - MT.z) < (MT.owned ? (simTick - (MT.called || -9999) < 900 ? 4.8 : 3.2) : 4.2) && P.fy - MT.y > -1.8 && P.fy - MT.y < (MT.owned ? 3.4 : 1.5) && !MT.air) { if (!MT.owned) return MT.spd > 1.5 || !MT.meet ? c : { id: 'mtMeet', label: '✕ OFFER YOUR HAND' }; return { id: 'mtRide', label: '✕ RIDE' }; }
     return c;
   };
   const di = doInteract; doInteract = function (ctx) {
     if (ctx.id === 'mtRide') { mtMount(); return; }
-    if (ctx.id === 'mtMeet') { if (!SAVE) return; SAVE.mt = { o: 1 }; MT.owned = true; MT.bow = 2.6; storeSave(); SFX.chime(0.75); answer(); MT.lineAt = -9999; say('She lowers her head to your hand, and the fan opens over you both.', 5200); burst(psSparkle, MT.x, MT.y + 2.2, MT.z, 14, 0.9, 1.2, 0.9); return; }
+    if (ctx.id === 'mtMeet') { if (SAVE && MT.meet) MT.meet(); return; }
     return di(ctx);
   };
-  /* on her own: she waits at the camp until met; after that she follows at a distance and comes at a call */
+  /* on her own: before she is his r59 places her and keeps her manners; after that she follows at a distance and comes at a call */
   function mtTick() {
-    const M = MT; M.owned = !!(SAVE && SAVE.mt && SAVE.mt.o);
+    const M = MT, own = !!(SAVE && SAVE.mt && SAVE.mt.o); M.owned = own;
     if (state !== 'play') return;
-    const inF = inForest(); if (!inF && M.riding) mtDismount('edge');
-    if (!M.placed) { M.placed = true; if (M.owned && SAVE.mt.x) { place(SAVE.mt.x, SAVE.mt.z); if (blocked(M.x, M.z)) place(CAMP.x, CAMP.z); } else place(CAMP.x, CAMP.z); }
-    const d = Math.hypot(P.x - M.x, P.z - M.z); T.d = +d.toFixed(1);
-    G.visible = inF && d < 190 && !(typeof FREECAM !== 'undefined' && false);
-    if (M.riding || !G.visible) return;
-    if (!M.owned) { if (d < 9 && !M.met) { M.met = 1; MT.lineAt = -9999; say('A shadefan, left when the charcoal burners went. She has stood in her own shade a long time.', 6000); answer(); } mtStep(M.heading, false, 0, false, false); return; }
+    if (!own) { if (M.riding) mtDismount('scene'); if (M.wild) M.wild(mtStep); else G.visible = false; T.d = +Math.hypot(P.x - M.x, P.z - M.z).toFixed(1); return; }
+    if (!M.placed) { M.placed = true; if (SAVE.mt.x !== undefined) { place(SAVE.mt.x, SAVE.mt.z); if (blocked(M.x, M.z)) place(CAMP.x, CAMP.z); } else place(CAMP.x, CAMP.z); }
+    const d = Math.hypot(P.x - M.x, P.z - M.z); T.d = +d.toFixed(1); const land = onLand();
+    G.visible = land && d < 190;
+    if (M.riding || !land) return;
     if (M.wait > 0) M.wait -= DT;
-    if (d > 75) { M.come = Math.max(M.come, 8); const a = CAM.yaw + 0.5, x = P.x + Math.sin(a) * 34, z = P.z + Math.cos(a) * 34; if (!blocked(x, z)) { place(x, z); M.heading = Math.atan2(P.x - x, P.z - z); } }
+    const can = !mtZone(P.x, P.z) && !frArena() && !deepAt(P.x, P.z, 0.8);
+    if (d > 75 && can && (simTick % 20) === 0 && offstage(34)) M.come = Math.max(M.come, 8);
+    if (!G.visible) return;
     if (M.come > 0) M.come -= DT;
-    const stop = M.come > 0 ? 2.4 : 4.2, go = M.come > 0 ? d > stop : (M.wait <= 0 && d > (M.spd > 0.5 ? stop : 11));
-    if (go && !noGo(P.x, P.z) && (M.come > 0 || simTick - FT.fightAt > 240)) mtStep(Math.atan2(P.x - M.x, P.z - M.z), true, d > 16 ? M.GAL : d > 7 ? M.TROT + 2 : 3.4, M.stuckT > 0.7 && !M.air, true);
-    else { mtStep(M.heading, false, 0, false, false); if (d <= stop) M.come = 0; }
-    if (M.stuckT > 2.5 && d > 20) { M.stuckT = 0; M.come = Math.max(M.come, 6); const a = CAM.yaw, x = P.x + Math.sin(a) * 22, z = P.z + Math.cos(a) * 22; if (!blocked(x, z)) place(x, z); }
+    /* where she pulls up: beside him and a little ahead, on the side she came from, never in the lens */
+    const rx = Math.cos(CAM.yaw), rz = -Math.sin(CAM.yaw), sd = (M.x - P.x) * rx + (M.z - P.z) * rz >= 0 ? 1 : -1, off = M.come > 0 ? 2.2 : 3.4; let gx = P.x + rx * sd * off - Math.sin(CAM.yaw) * 1.1, gz = P.z + rz * sd * off - Math.cos(CAM.yaw) * 1.1; if (M.come > 0 && d < 6) M.near = (M.near || 0) + DT; if (blocked(gx, gz) || M.near > 1.3) { gx = P.x; gz = P.z; }
+    if (M.near > 2.6 && d < 4.5) M.come = 0;      /* near enough: a trunk between them is not worth a dance */
+    const dg = Math.hypot(gx - M.x, gz - M.z), stop = gx === P.x ? 2.8 : 0.7, go = M.come > 0 ? dg > stop && !(d < 2.0 && M.spd < 1) : (M.wait <= 0 && (M.spd > 0.5 ? dg > stop + 0.6 : d > 11));
+    if (go && can && (M.come > 0 || simTick - FT.fightAt > 240)) { mtStep(Math.atan2(gx - M.x, gz - M.z), true, dg > 13 ? M.GAL : dg > 5.5 ? M.TROT + 2 : 3.6, M.stuckT > 0.7 && !M.air, true); M.act = null; }
+    else { mtStep(M.heading, false, 0, false, false); if (M.come > 0) voice('coo'); M.come = 0; if (M.spd < 1 && d < 6) { const w = angD(Math.atan2(P.x - M.x, P.z - M.z), M.heading); if (Math.abs(w) > 1.5) M.heading += Math.sign(w) * 1.4 * DT; } }
+    if ((M.stuckT > 1.6 || (M.stop && M.spd < 0.5 && M.come > 0)) && d > 12) { M.jam = (M.jam || 0) + DT; if (M.jam > 0.9) { M.jam = 0; M.stuckT = 0; if (can && offstage(18)) M.come = Math.max(M.come, 6); } } else M.jam = 0;
   }
   const tp = tickPlayer; tickPlayer = function () { tp(); mtTick(); };
 
   /* ───────── the pose: gait, weight, breath, manners ───────── */
   const cur = {}, tgt = {}; for (const n of names) { cur[n] = [0, 0, 0]; tgt[n] = [0, 0, 0]; }
-  let lookK = 0, yOff = 0, fanK = 1, strK = 0, wingK = 0, pitchK = 0, lastSpd = 0, accK = 0, tIdle = 0;
-  const _v = new THREE.Vector3();
+  let lookK = 0, yOff = 0, fanK = 1, wingK = 0, pitchK = 0, lastSpd = 0, accK = 0, idleT = 3, steerK = 0, tiltK = 0, spreadK = 1, curlK = 1, extK = 0;
+  const ACTS = { preen: 3.4, shake: 1.15, peck: 2.8, stretch: 2.6, look: 3.0, clack: 1.6 }; MT.forceIdle = k => { MT.act = { k, t: 0, side: 1, held: true }; };
   function mtFrame(dt) {
-    const M = MT; rib.visible = M.owned;
+    const M = MT; rib.visible = M.owned || !!M.ribbon; puffs(dt); streaks(dt);
+    /* cycle 28 merge: she is 14k triangles and the end film's harbour shot has none to spare (ending.gate: 460k of 450k); she sits the three ending films out. Owed: a place for her in them */
+    if (state === 'cine' && /^cn(Coin|Wheel8|End)/.test(CINE.id || '')) G.visible = false;
     shadow.visible = G.visible; if (!G.visible) return;
-    const Tm = performance.now() / 1000, t = tgt, sp = M.spd, s01 = clamp(sp / M.GAL, 0, 1), amp = clamp(sp / 2.2, 0, 1), run = hkSS(4.5, 11, sp), ph = M.ph;
+    const Tm = performance.now() / 1000, t = tgt, sp = M.spd, s01 = clamp(sp / M.GAL, 0, 1), amp = clamp(sp / 2.2, 0, 1), run = hkSS(4.5, 11, sp), ph = M.ph; extK += (hkSS(M.GAL + 0.5, M.RUN - 1, sp) - extK) * Math.min(1, dt * 4); const ext = extK;
     for (const n of names) { const v = t[n]; v[0] = v[1] = v[2] = 0; }
     accK += (clamp((sp - lastSpd) / Math.max(dt, 0.008) / 12, -1, 1) - accK) * Math.min(1, dt * 6); lastSpd = sp;
     const air = M.air, up = air ? clamp(M.vy / 7.6, -1, 1) : 0, skid = M.skid > 0 || M.balk > 0.15 ? 1 : 0;
-    let Y = 0;
+    let Y = 0, jawK = 0, wL = 0, wR = 0, rust = 0;
     if (air) {      /* tuck, wings out: up on the rise, cupped on the fall */
       for (const s of ['L', 'R']) { t['hp' + s][0] = -0.75 + up * 0.25; t['kn' + s][0] = 1.25 - up * 0.2; t['ak' + s][0] = -1.0 + up * 0.5; t['ft' + s][0] = 0.7; }
       t.body[0] = -0.16 * up; t.neck1[0] = 0.25 - up * 0.1; t.head[0] = -0.2;
     } else if (amp > 0.01) {
-      /* a bird's run: the thigh swings, the shank folds as the foot comes through, the toes reach. At the gallop the stride opens and she hangs between footfalls */
-      const leg = (s, f) => { const sn = Math.sin(f), w = Math.max(0, Math.cos(f)), Ah = 0.42 + run * 0.34; t['hp' + s][0] += -Ah * sn * amp; t['kn' + s][0] += (0.75 + run * 0.45) * w * amp + 0.12 * Math.max(0, -sn) * amp; t['ak' + s][0] += (-0.95 - run * 0.35) * w * amp + 0.30 * Math.max(0, sn) * amp; t['ft' + s][0] += (0.75 * w - 0.35 * Math.max(0, sn) + 0.25 * Math.max(0, -sn)) * amp; };
+      /* a bird's run: the thigh swings, the shank folds as the foot comes through, the toes reach. At the gallop the stride opens and she hangs between footfalls; stretched out she is long and low */
+      const leg = (s, f) => { const sn = Math.sin(f), w = Math.max(0, Math.cos(f)), Ah = 0.42 + run * 0.34 + ext * 0.16; t['hp' + s][0] += -Ah * sn * amp - ext * 0.1; t['kn' + s][0] += (0.75 + run * 0.45 + ext * 0.2) * w * amp + 0.12 * Math.max(0, -sn) * amp; t['ak' + s][0] += (-0.95 - run * 0.35 - ext * 0.15) * w * amp + 0.30 * Math.max(0, sn) * amp; t['ft' + s][0] += (0.75 * w - 0.35 * Math.max(0, sn) + 0.25 * Math.max(0, -sn)) * amp; };
       leg('L', ph); leg('R', ph + Math.PI);
-      const b2 = Math.sin(ph * 2 - 0.5); Y = amp * (-0.035 + b2 * (0.03 + run * 0.075));
+      const b2 = Math.sin(ph * 2 - 0.5); Y = amp * (-0.035 + b2 * (0.03 + run * 0.075)) - ext * 0.07;
       t.body[0] += (0.05 + run * 0.20 + b2 * 0.03 * (1 + run)) * amp; t.body[1] += Math.sin(ph) * 0.05 * amp * (1 - run * 0.5); t.body[2] += Math.sin(ph) * 0.045 * amp;
       /* the head keeps its own line: thrust at the walk, stretched low and level at the gallop */
-      const nod = Math.sin(ph * 2 + 0.9) * (1 - run) * 0.16 * amp; t.neck1[0] += (0.10 + run * 0.62) * amp + nod; t.neck2[0] += (run * 0.25) * amp - nod * 0.5; t.head[0] += (-0.15 - run * 1.02) * amp - nod * 0.6;
-      t.wgL[2] -= run * 0.10 + Math.max(0, b2) * 0.05 * run; t.wgR[2] += run * 0.10 + Math.max(0, b2) * 0.05 * run;
-    } else { tIdle += dt;
-      /* standing: breath, a shifted hip, a glance, the crest */
+      const nod = Math.sin(ph * 2 + 0.9) * (1 - run) * 0.16 * amp; t.neck1[0] += (0.10 + run * 0.56 + ext * 0.22) * amp + nod; t.neck2[0] += (run * 0.25 + ext * 0.1) * amp - nod * 0.5; t.head[0] += (-0.15 - run * 0.96 - ext * 0.3) * amp - nod * 0.6;
+      const wv = run * 0.10 + Math.max(0, b2) * 0.05 * run + ext * 0.12; wL += wv; wR += wv;
+    } else {
+      /* standing: breath, a shifted hip */
       const br = Math.sin(Tm * 1.9); t.body[0] += br * 0.012; t.neck1[0] += br * 0.02; t.head[0] -= br * 0.02; Y = br * 0.006;
       const sh = hkSS(0.55, 0.9, Math.sin(Tm * 0.23)); t.body[2] += sh * 0.035; t.hpL[2] -= sh * 0.035; t.hpR[2] -= sh * 0.035;
-      if (Math.sin(Tm * 0.41 + 1) > 0.93) { t.neck1[0] += 0.5; t.neck2[0] += 0.55; t.head[0] += 0.5; }       /* now and then she looks at the ground for something to eat */
     }
-    if (skid && !air) { t.body[0] -= 0.30; for (const s of ['L', 'R']) { t['hp' + s][0] = -0.55; t['kn' + s][0] = 0.25; t['ak' + s][0] = -0.1; t['ft' + s][0] = 0.4; } t.neck1[0] -= 0.35; t.head[0] += 0.3; Y -= 0.10; }
+    /* what she does with herself when nobody is asking anything of her */
+    if (amp < 0.05 && !air && !M.film && state === 'play') { if (!M.act && (idleT -= dt) < 0) { idleT = 2.5 + Math.random() * 4.5; const L = M.riding ? ['shake', 'look', 'look', 'clack'] : ['preen', 'preen', 'shake', 'peck', 'peck', 'stretch', 'look', 'clack']; M.act = { k: L[Math.random() * L.length | 0], t: 0, side: Math.random() < 0.5 ? -1 : 1 }; } } else if (M.act && !M.film && !M.act.held) M.act = null;
+    if (M.act) { const A = M.act, D = ACTS[A.k] || 2; if (!A.t) { if (A.k === 'shake') voice('rustle'); if (A.k === 'clack') voice('clack'); if (A.k === 'look') voice('coo', 0.6); } A.t += dt; const k = hkSS(0, 0.35, A.t) * (1 - hkSS(D - 0.4, D, A.t)), s = A.side, w = Tm;
+      if (A.k === 'preen') { const nib = Math.sin(w * 17) * hkSS(0.2, 0.6, Math.sin(w * 2.6)); t.neck1[1] += s * 1.05 * k; t.neck1[0] += 0.30 * k; t.neck2[1] += s * 1.0 * k; t.neck2[0] += 0.55 * k; t.head[1] += s * 0.65 * k; t.head[0] += (0.55 + nib * 0.10) * k; jawK += (0.12 + 0.12 * nib) * k; if (s > 0) wL += 0.55 * k; else wR += 0.55 * k; t.body[2] += s * 0.05 * k; }
+      else if (A.k === 'shake') { rust = Math.sin(w * 46) * k; t.body[2] += Math.sin(w * 34) * 0.08 * k; t.neck1[2] += Math.sin(w * 34 + 1) * 0.16 * k; t.head[2] += Math.sin(w * 34 + 2) * 0.28 * k; wL += (0.35 + 0.2 * Math.sin(w * 40)) * k; wR += (0.35 - 0.2 * Math.sin(w * 40)) * k; Y += 0.03 * k; }
+      else if (A.k === 'peck') { const q = Math.max(0, Math.sin(A.t * 7.5)) * hkSS(0.5, 0.8, A.t); t.body[0] += 0.34 * k; t.neck1[0] += (0.98 + 0.14 * q) * k; t.neck2[0] += (0.72 + 0.2 * q) * k; t.head[0] += (0.12 + 0.3 * q) * k; jawK += 0.2 * q; for (const z of ['L', 'R']) { t['hp' + z][0] -= 0.34 * k; t['kn' + z][0] += 0.2 * k; t['ak' + z][0] += 0.14 * k; } }
+      else if (A.k === 'stretch') { const S = s > 0 ? 'L' : 'R'; t['hp' + S][0] += 0.62 * k; t['kn' + S][0] += 0.25 * k; t['ft' + S][0] += 0.6 * k; if (s > 0) wL += 1.15 * k; else wR += 1.15 * k; t.body[2] -= s * 0.07 * k; t.neck1[0] -= 0.12 * k; t.head[0] += 0.1 * k; }
+      else if (A.k === 'look') { const y = Math.sin(clamp((A.t - 0.4) / 2.2, 0, 1) * TAU) * 0.9; t.neck1[0] -= 0.22 * k; t.neck2[0] -= 0.1 * k; t.head[1] += y * 0.7 * k; t.neck2[1] += y * 0.4 * k; t.cr[0] += 0.6 * k; }
+      else if (A.k === 'clack') { const q = Math.sin(A.t * 22) > 0 ? 1 : 0; jawK += 0.35 * q * k; t.head[2] += s * 0.35 * k; t.neck1[0] += 0.12 * Math.sin(A.t * 9) * k; }
+      if (A.t > D) { if (A.held) A.t = 0.01; else M.act = null; } }
+    if (skid && !air) { t.body[0] -= 0.34; for (const s of ['L', 'R']) { const o = s === 'L' ? 0.16 : -0.06; t['hp' + s][0] = -0.62 - o; t['kn' + s][0] = 0.25; t['ak' + s][0] = -0.1; t['ft' + s][0] = 0.45; } t.neck1[0] -= 0.4; t.neck2[0] -= 0.1; t.head[0] += 0.3; Y -= 0.14; }
     if (M.land > 0) { const k = Math.sin(M.land * Math.PI) * 0.8; Y -= 0.20 * k; for (const s of ['L', 'R']) { t['hp' + s][0] -= 0.4 * k; t['kn' + s][0] += 0.8 * k; t['ak' + s][0] -= 0.75 * k; t['ft' + s][0] += 0.35 * k; } t.neck1[0] += 0.25 * k; }
-    t.body[0] += -accK * 0.12;
-    /* manners: she turns her head to him when he is near and on foot; a bow when they first meet */
-    let la = 0; if (!M.riding && sp < 1 && Math.hypot(P.x - M.x, P.z - M.z) < 10) { la = angD(Math.atan2(P.x - M.x, P.z - M.z), M.heading); la = Math.abs(la) > 2.6 ? 0 : clamp(la, -1.5, 1.5); }
-    if (M.riding && sp < 0.6 && Math.sin(Tm * 0.31) > 0.8) la = 1.9;                                              /* a look back at her rider */
-    lookK += (la - lookK) * Math.min(1, dt * 4.5); t.neck1[1] += lookK * 0.4; t.neck2[1] += lookK * 0.3; t.head[1] += lookK * 0.4; t.head[2] += Math.sin(Tm * 0.27) > 0.86 && sp < 1 ? 0.3 : 0;
-    if (M.bow > 0) { M.bow -= dt; const k = Math.sin(clamp(M.bow / 2.6, 0, 1) * Math.PI); t.neck1[0] += 0.9 * k; t.neck2[0] += 0.5 * k; t.head[0] += 0.3 * k; t.body[0] += 0.12 * k; }
-    const fl = Math.sin(Tm * 0.83) > 0.975 || Math.sin(Tm * 1.37 + 2) > 0.985 ? 1 : 0; t.cr[0] += -0.25 * s01 * 3 * 0.3 + fl * 0.7 + (M.balk > 0 ? 0.9 : 0) + (lookK ? 0.15 : 0); t.jaw[0] += M.balk > 0.2 || M.bow > 1.6 ? 0.3 : 0;
-    /* the fan: over the saddle as shade; flat behind at the gallop or in the air */
-    const wantFan = air || sp > 9 ? 0 : 1; fanK += (wantFan - fanK) * Math.min(1, dt * (wantFan ? 2.2 : 4.5)); M.fan = fanK;
-    const open = M.riding || !M.owned ? 1 : 0.35, sw = Math.sin(Tm * 1.3) * 0.03 + Math.sin(ph * 2) * 0.03 * amp;
-    t.fan0[0] = lerp(-1.38, 0.05 - 0.20 * open, fanK) + sw - accK * 0.1; t.fan1[0] = lerp(-0.12, 0.15 + 0.15 * open, fanK) + sw * 1.5; t.fan2[0] = lerp(-0.06 + Math.sin(Tm * 9) * 0.03 * s01, 0.15 + 1.30 * open, fanK) + sw * 2; t.fan0[2] = -M.lean * 0.5; t.fan1[2] = -M.lean * 0.4;
-    strK += ((fanK < 0.5 ? 1 : 0) - strK) * Math.min(1, dt * 4); bones.fan0.scale.set(lerp(1, 0.5, strK), 1, 1);
-    wingK += ((air ? 1 : skid ? 0.55 : 0) - wingK) * Math.min(1, dt * (air ? 16 : 7)); const flap = air ? up * 0.45 : 0;
-    t.wgL[2] -= wingK * (1.05 + flap); t.wgR[2] += wingK * (1.05 + flap); t.wgL[1] += wingK * 0.35; t.wgR[1] -= wingK * 0.35;
-    const k = 1 - Math.exp(-dt * (air ? 22 : amp > 0.2 ? 24 : 9));
+    if (M.hop > 0) { const k = Math.sin(M.hop * Math.PI); Y += 0.26 * k; for (const s of ['L', 'R']) { t['hp' + s][0] -= 0.45 * k; t['kn' + s][0] += 0.7 * k; t['ak' + s][0] -= 0.3 * k; } wL += 0.5 * k; wR += 0.5 * k; }
+    t.body[0] += -accK * 0.13;
+    /* manners: she turns her head to him when he is near and on foot; in the saddle she looks where she is asked to go before she goes there */
+    let la = 0; if (!M.riding && sp < 1 && !M.act && Math.hypot(P.x - M.x, P.z - M.z) < 12) { la = angD(Math.atan2(P.x - M.x, P.z - M.z), M.heading); la = Math.abs(la) > 2.6 ? 0 : clamp(la, -1.5, 1.5); }
+    if (M.riding && sp < 0.6 && !M.act && Math.sin(Tm * 0.31) > 0.8) la = 1.9;                                              /* a look back at her rider */
+    lookK += (la - lookK) * Math.min(1, dt * 4.5); steerK += ((sp > 1 ? clamp((M.steer || 0) * 0.8 + M.turn * 0.18, -0.85, 0.85) : 0) - steerK) * Math.min(1, dt * 8); const yw = lookK + steerK; t.neck1[1] += yw * 0.4; t.neck2[1] += yw * 0.3; t.head[1] += yw * 0.4; t.head[2] += (Math.sin(Tm * 0.27) > 0.86 && sp < 1 ? 0.3 : 0) - steerK * 0.12; t.body[1] += steerK * 0.10;
+    if (M.reach) { const k = M.reach; t.body[0] += 0.20 * k; t.neck1[0] += 0.72 * k; t.neck2[0] += 0.42 * k; t.head[0] -= 0.62 * k; for (const s of ['L', 'R']) { t['hp' + s][0] -= 0.20 * k; } }      /* the film: her beak goes to his palm */
+    if (M.tall) { t.neck1[0] -= 0.26 * M.tall; t.neck2[0] -= 0.12 * M.tall; t.head[0] += 0.16 * M.tall; t.cr[0] += 0.9 * M.tall; }
+    if (M.tilt) t.head[2] += M.tilt;
+    const fl = Math.sin(Tm * 0.83) > 0.975 || Math.sin(Tm * 1.37 + 2) > 0.985 ? 1 : 0; t.cr[0] += -0.25 * s01 * 3 * 0.3 + fl * 0.7 + (M.balk > 0 ? 0.9 : 0) + (lookK ? 0.15 : 0); t.jaw[0] += (M.balk > 0.2 ? 0.34 : 0) + jawK + (M.sing > 0 ? 0.32 : 0) + (run > 0.8 && Math.sin(ph * 2) > 0.2 ? 0.07 : 0); if (M.sing > 0) M.sing -= dt;
+    /* THE FAN: over the saddle as shade; at the gallop or in the air the two halves lie back and out like a wake, and the rider sits clear between them. In the sun she spreads it; in shade she lets it droop; shut it is a quill */
+    const wantFan = M.fanWant !== undefined ? 1 : air || sp > 9 ? 0 : 1; fanK += (wantFan - fanK) * Math.min(1, dt * (wantFan ? 2.6 : 5)); M.fan = fanK * (M.fanWant !== undefined ? M.fanWant : 1);
+    if (M.riding && !M.film) { const cd = Math.hypot(camera.position.x - M.x, camera.position.y - M.y - 1.6, camera.position.z - M.z); M.tight = cd < 2.7 ? 1 : cd > 3.2 ? 0 : M.tight || 0; } else M.tight = 0;      /* between walls, with the lens drawn in, she half shuts it so he can see */
+    const sunny = M.tight ? 0.3 : M.riding || M.film ? 1 : is0(M.x, M.z) ? 0.55 : 1, wantSp = M.fanWant !== undefined ? M.fanWant : sunny; spreadK += (wantSp - spreadK) * Math.min(1, dt * (M.fanWant !== undefined ? 7 : 2.5)); curlK += ((M.riding || !M.owned || M.film ? 1 : 0.35 + 0.4 * (sunny > 0.9 ? 1 : 0)) * spreadK - curlK) * Math.min(1, dt * 3);
+    const open = curlK, sw = Math.sin(Tm * 1.3) * 0.03 + Math.sin(ph * 2) * 0.03 * amp, fk = 1 - fanK;
+    t.fan0[0] = lerp(-1.22 + 0.10 * Math.sin(ph * 2 - 1.2) * run, 0.05 - 0.20 * open, fanK) + sw - accK * 0.12; t.fan0[2] = -M.lean * 0.6 + rust * 0.06; t.fan0[1] = fk * -M.turn * 0.10;
+    for (const [S, k] of [['L', 1], ['R', -1]]) { t['fan1' + S][0] = lerp(-0.12 + Math.sin(ph * 2 - 2.0) * 0.07 * run, 0.15 + 0.15 * open, fanK) + sw * 1.5; t['fan2' + S][0] = lerp(-0.10 + Math.sin(ph * 2 - 2.9 + k * 0.3) * 0.12 * run + Math.sin(Tm * 23 + k) * 0.03 * s01, 0.15 + 1.30 * open, fanK) + sw * 2; t['fan1' + S][2] = k * (lerp(0.42 - ext * 0.10, 0.05 * spreadK, fanK) + (M.film ? 0 : 0.55 * Math.sin(fanK * Math.PI))) - M.lean * 0.3 + rust * 0.12 * k; t['fan2' + S][2] = k * fk * 0.10 + rust * 0.10; }
+    wingK += ((air ? 1 : skid ? 0.75 : 0) - wingK) * Math.min(1, dt * (air ? 16 : 7)); const flap = air ? up * 0.45 : skid ? Math.sin(Tm * 26) * 0.2 : 0;
+    t.wgL[2] -= wingK * (1.05 + flap) + wL; t.wgR[2] += wingK * (1.05 + flap) + wR; t.wgL[1] += wingK * 0.35; t.wgR[1] -= wingK * 0.35;
+    const k = 1 - Math.exp(-dt * (air ? 22 : amp > 0.2 ? 24 : M.act && M.act.k === 'shake' ? 40 : 9));
     for (const n of names) { const c = cur[n], v = t[n]; for (let i = 0; i < 3; i++) c[i] += (v[i] - c[i]) * k; bones[n].rotation.set(c[0], c[1], c[2]); }
-    yOff += (Y - yOff) * k; bones.root.position.y = yOff; pitchK = cur.body[0];
-    G.position.set(M.x, M.y, M.z); G.rotation.y = M.heading; body.rotation.z = M.lean;
-    const gy = groundH(M.x, M.z); shadow.position.set(M.x, gy + 0.05, M.z); const shr = clamp(1 - (M.y - gy) * 0.2, 0.55, 1); shadow.scale.set(shr * 1.25, 1, shr * 1.6); shadow.rotation.y = M.heading;
-    hide.visible = line.visible = !(CAM.mode === 'follow' && !M.riding && Math.hypot(camera.position.x - M.x, camera.position.z - M.z) < 0.9);
+    const fsx = lerp(0.62, lerp(0.14, 1.06, spreadK), fanK); bones.fan0.scale.set(fsx, 1, 1);
+    yOff += (Y - yOff) * (M.hop > 0 ? Math.min(1, dt * 30) : k); bones.root.position.y = yOff; pitchK = cur.body[0];
+    /* the ground under her: the drawn body eases over steps the feet have already taken, and pitches with the hill */
+    if (M.yv === undefined || Math.abs(M.yv - M.y) > 2.5 || M.air) M.yv = M.y; else M.yv += (M.y - M.yv) * Math.min(1, dt * (12 + sp * 0.5));
+    const fx = Math.sin(M.heading), fz = Math.cos(M.heading), hf = supportYAt(M.x + fx, M.z + fz, M.y + 0.3), hb = supportYAt(M.x - fx, M.z - fz, M.y + 0.3); tiltK += ((air ? -up * 0.10 : clamp(-Math.atan2(hf - hb, 2), -0.5, 0.5) * 0.75) - tiltK) * Math.min(1, dt * 7);
+    G.position.set(M.x, M.yv, M.z); G.rotation.y = M.heading; body.rotation.z = M.lean; body.rotation.x = tiltK;
+    const gy = groundH(M.x, M.z); shadow.position.set(M.x, Math.max(gy, M.air ? gy : M.y) + 0.05, M.z); const shr = clamp(1 - (M.y - gy) * 0.2, 0.55, 1) * (1 + 0.35 * M.fan); shadow.scale.set(shr * 1.25, 1, shr * 1.6); shadow.rotation.y = M.heading;
+    hide.visible = line.visible = !(CAM.mode === 'follow' && !M.riding && Math.hypot(camera.position.x - M.x, camera.position.z - M.z) < 1.5);
+  }
+  /* the air going by: a few pale threads near the lens, only when she is stretched out */
+  const NS = 22, sg = new THREE.BufferGeometry(), spos = new Float32Array(NS * 12), sL = [], sI = []; for (let i = 0; i < NS; i++) { sL.push([0, -99, 0, 1]); sI.push(i * 4, i * 4 + 1, i * 4 + 2, i * 4 + 1, i * 4 + 3, i * 4 + 2); } sg.setAttribute('position', new THREE.BufferAttribute(spos, 3)); sg.setIndex(sI);
+  const smat = new THREE.MeshBasicMaterial({ color: 0xfff4dc, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false, fog: false }), smesh = new THREE.Mesh(sg, smat); smesh.frustumCulled = false; smesh.visible = false; smesh.userData.lensOff = true; scene.add(smesh);
+  function streaks(dt) {
+    const M = MT, k = M.riding && state === 'play' ? hkSS(11.5, 18, M.spd) : 0; M.stk = (M.stk || 0) + (k - (M.stk || 0)) * Math.min(1, dt * 4); smesh.visible = M.stk > 0.02; if (!smesh.visible) return; smat.opacity = 0.34 * M.stk;
+    const fx = Math.sin(M.heading), fz = Math.cos(M.heading), len = 1.2 + M.spd * 0.09;
+    for (let i = 0; i < NS; i++) { const q = sL[i], rel = (q[0] - M.x) * fx + (q[2] - M.z) * fz; if (rel < -7 || q[1] < -50 || Math.abs((q[0] - M.x) * fz - (q[2] - M.z) * fx) > 12) { const a = 4 + Math.random() * 20, s = (Math.random() < 0.5 ? -1 : 1) * (1.6 + Math.random() * 5.5); q[0] = M.x + fx * a + fz * s; q[2] = M.z + fz * a - fx * s; q[1] = M.y + 0.4 + Math.random() * 3.8; q[3] = 0.5 + Math.random() * 0.7; }
+      const L = len * q[3], w = 0.011, o = i * 12; q[0] -= fx * dt * 5; q[2] -= fz * dt * 5; spos[o] = spos[o + 3] = q[0]; spos[o + 2] = spos[o + 5] = q[2]; spos[o + 1] = q[1] - w; spos[o + 4] = q[1] + w; spos[o + 6] = spos[o + 9] = q[0] - fx * L; spos[o + 8] = spos[o + 11] = q[2] - fz * L; spos[o + 7] = q[1] - w * 0.3; spos[o + 10] = q[1] + w * 0.3; }
+    sg.attributes.position.needsUpdate = true;
   }
   const aw = animateWick; animateWick = function (dtv, now) {
     const M = MT;
-    if (M.riding && (state === 'cine' || state === 'dialog')) mtDismount('scene');
+    if (M.riding && !M.film && (state === 'cine' || state === 'dialog')) mtDismount('scene');
     M.seatK += ((M.riding ? 1 : 0) - M.seatK) * Math.min(1, dtv * 9); if (!M.riding && M.seatK < 0.02) M.seatK = 0;
     const b2 = Math.sin(M.ph * 2 - 0.5) * clamp(M.spd / 4, 0, 1);
-    if (M.riding) { HK.force = { state: 'mtRide', ctx: { g: hkSS(7, 12.5, M.spd), bob: b2, lean: M.lean, air: M.air, rear: M.skid > 0 || M.balk > 0.15 ? 1 : 0 } }; M.forced = true; }
+    if (M.riding) { HK.force = { state: 'mtRide', ctx: { g: hkSS(7, 12.5, M.spd) + 0.45 * extK, bob: b2, lean: M.lean, air: M.air, rear: M.skid > 0 || M.balk > 0.15 ? 1 : 0, look: steerK } }; M.forced = true; }
     else if (M.forced) { if (HK.force && HK.force.state === 'mtRide') HK.force = null; M.forced = false; }
     aw(dtv, now);
     mtFrame(Math.min(dtv, 0.05));
+    const r = wick.root;
     if (M.seatK > 0 && G.visible) {
       G.updateMatrixWorld(true); bones.body.localToWorld(_v.set(0, 0.39, -0.08)); M.pel = clamp(wick.pelvis.position.y, 0.3, 1.1);
-      const r = wick.root, k = hkSS(0, 1, M.seatK), sx = _v.x, sy = _v.y - (M.pel || 0.52), sz = _v.z, gx = M.riding ? M.fromX : P.x, gz = M.riding ? M.fromZ : P.z, gyy = M.riding ? M.fromY : P.fy;
-      r.position.set(lerp(gx, sx, k), lerp(gyy, sy, k) + Math.sin(k * Math.PI) * 0.45, lerp(gz, sz, k)); r.rotation.y = M.heading; r.rotation.z = M.lean * k; r.rotation.x = pitchK * 0.5 * k; r.scale.set(1, 1, 1);
-      if (wick.hk && wick.hk.cloth && M.riding) { /* the scarf streams by itself: its sim reads the root */ }
-    }
+      const k = hkSS(0, 1, M.seatK), sx = _v.x, sy = _v.y - (M.pel || 0.52), sz = _v.z, gx = M.riding ? M.fromX : P.x, gz = M.riding ? M.fromZ : P.z, gyy = M.riding ? M.fromY : P.fy;
+      r.rotation.order = 'YXZ'; M.ord = true;      /* heading first, or his seat's pitch leans him sideways on any road but north */
+      r.position.set(lerp(gx, sx, k), lerp(gyy, sy, k) + Math.sin(k * Math.PI) * 0.45, lerp(gz, sz, k)); r.rotation.y = M.heading; r.rotation.z = M.lean * k; r.rotation.x = (pitchK * 0.5 + tiltK * 0.8) * k; r.scale.set(1, 1, 1);
+    } else if (M.ord) { M.ord = false; r.rotation.order = 'XYZ'; r.rotation.x = 0; r.rotation.z = 0; }
   };
-  /* ───────── the rig: wider, lower, behind her; speed opens the lens and the distance. It never looks at an enemy. ───────── */
+  /* ───────── the rig: over his right shoulder, higher than the fan, wider with speed. It never looks at an enemy. ───────── */
   const uc = updateCamera; updateCamera = function (dtv) {
-    const M = MT, on = M.riding && CAM.mode === 'follow' && state === 'play', s01 = clamp(M.spd / M.GAL, 0, 1);
-    M.camK += ((on ? 1 : 0) - M.camK) * Math.min(1, dtv * 2.6); M.camS = (M.camS || 0) + (s01 - (M.camS || 0)) * Math.min(1, dtv * 1.8);
+    const M = MT, on = M.riding && CAM.mode === 'follow' && state === 'play', s01 = clamp(M.spd / M.GAL, 0, 1), ex = extK;
+    M.camK += ((on ? 1 : 0) - M.camK) * Math.min(1, dtv * 2.6); M.camS = (M.camS || 0) + (s01 - (M.camS || 0)) * Math.min(1, dtv * 1.8); M.camE = (M.camE || 0) + (ex - (M.camE || 0)) * Math.min(1, dtv * 1.6);
     if (on) {
-      if (CAM.stickAge > 0.7 && M.spd > 1.2) CAM.yaw = angLerp(CAM.yaw, M.heading + Math.PI, Math.min(1, dtv * (0.8 + 1.7 * s01)));
-      if (CAM.stickAge > 1.0) CAM.pitch += (0.24 + 0.08 * M.camS - CAM.pitch) * Math.min(1, dtv * 2.2);
-      M.camD += (4.0 + 0.9 * M.camS - M.camD) * Math.min(1, dtv * 2.5); CAM.dist = M.camD + 0.17;
-      const fy = P.fy; P.fy += 0.9; try { uc(dtv); } finally { P.fy = fy; }
+      if (CAM.stickAge > 0.7 && M.spd > 1.2) CAM.yaw = angLerp(CAM.yaw, M.heading + Math.PI, Math.min(1, dtv * (0.8 + 1.9 * s01)));
+      if (CAM.stickAge > 1.0) CAM.pitch += (0.22 - 0.03 * M.camS - tiltK * 0.35 - CAM.pitch) * Math.min(1, dtv * 2.2);
+      M.camD += (3.6 + 0.05 * M.camS - 0.5 * M.camE - M.camD) * Math.min(1, dtv * 2.5); CAM.dist = M.camD + 0.17;
+      const fy = P.fy, px = P.x, pz = P.z, so = 0.30 + 0.35 * M.camS; P.fy = M.yv !== undefined ? M.yv : P.fy; P.fy += 1.0 + 0.12 * M.camS + Math.sin(M.ph * 2 - 0.5) * 0.018 * M.camS; P.x += Math.cos(CAM.yaw) * so; P.z -= Math.sin(CAM.yaw) * so; try { uc(dtv); } finally { P.fy = fy; P.x = px; P.z = pz; }
     } else { if (M.camK < 0.02) M.camD = 4.0; uc(dtv); }
-    if (M.camK > 0.01 || M.fovOwn) { M.fovOwn = M.camK > 0.01; const f = 66 + (M.fovOwn ? M.camK * (3 + 9 * M.camS) : 0); if (Math.abs(camera.fov - f) > 0.02) { camera.fov = f; camera.updateProjectionMatrix(); } }
+    if (state === 'cine' || state === 'title') { M.camK = 0; M.fovOwn = false; return; }
+    if (M.camK > 0.01 || M.fovOwn) { M.fovOwn = M.camK > 0.01; const f = 66 + (M.fovOwn ? M.camK * (2 + 6 * M.camS + 6 * M.camE) : 0); if (Math.abs(camera.fov - f) > 0.02) { camera.fov = f; camera.updateProjectionMatrix(); } }
   };
   /* ───────── touch: the buttons say what they do in the saddle ───────── */
   let faceWas = null;
@@ -64919,12 +65084,543 @@ if (!LEGACY && typeof HK_MAT !== 'undefined' && HK_MAT && QS.get('mount') !== '0
     for (const [k, name] of [['roll', 'GET DOWN'], ['jump', 'LEAP']]) { const B = TC.btn[k]; if (B && B.el.children[1]) B.el.children[1].textContent = r ? name : B.name; }
     if (TC.btn.lock) TC.btn.lock.el.style.visibility = r ? 'hidden' : '';
   }
+  Object.assign(MT, { keys: keysLine, place, blocked, say, zone: mtZone, onLand, canCall, angD, says: SAYS, wet });
   window.__telemetryHooks.push(Tl => {
-    faces(); T.off = false; T.owned = MT.owned; T.riding = MT.riding; T.x = +MT.x.toFixed(2); T.z = +MT.z.toFixed(2); T.y = +MT.y.toFixed(2); T.heading = +MT.heading.toFixed(3); T.spd = +MT.spd.toFixed(2); T.air = MT.air; T.fan = +MT.fan.toFixed(2); T.stuck = +MT.stuckT.toFixed(2); T.vis = G.visible; T.shade = !!P.shade;
+    faces(); T.off = false; T.owned = MT.owned; T.riding = MT.riding; T.x = +MT.x.toFixed(2); T.z = +MT.z.toFixed(2); T.y = +MT.y.toFixed(2); T.heading = +MT.heading.toFixed(3); T.spd = +MT.spd.toFixed(2); T.air = MT.air; T.fan = +MT.fan.toFixed(2); T.stuck = +MT.stuckT.toFixed(2); T.vis = G.visible; T.shade = !!P.shade; T.act = MT.act ? MT.act.k : null; T.stop = MT.stop || null; T.can = canCall();
     T.face = typeof TC !== 'undefined' && TC.btn && TC.btn.roll ? [TC.btn.roll.el.children[1].textContent, TC.btn.jump.el.children[1].textContent] : null; Tl.mount = T;
     if (window.__fmDebug && !window.__fmDebug.mount) window.__fmDebug.mount = function (x, z) { if (!SAVE) return false; if (!SAVE.mt) SAVE.mt = { o: 1 }; SAVE.mt.o = 1; SAVE.mt.t = 1; MT.owned = true; MT.placed = true; if (x !== undefined) { P.x = x; P.z = z; P.fy = groundH(x, z); } place(P.x, P.z); MT.heading = P.heading; G.visible = true; return mtMount(true); };
   });
 })();
+</script>
+<script>
+/* ═══════════════════ r58 — THE SILVERRUN GORGE (cycle 28) ═══════════════════
+   The dry road is no longer a flat bed with furniture: four reaches of it are terrain made for the verbs. High tier only.
+   The ground itself is p6b's (ggReliefAt in forestRaw: raise-only walls, a terraced rock mass, two mesas), so groundH is
+   still the single truth and the minus-side channel (off < 2, the line itself) stays flat for the rider and for the returned river.
+   This part stands the authored rock on it, by arc length s along RD.path:
+     · THE STAIR      s 372-512   four rock risers (jump up them, or walk the gaps / the channel), two high drops, pearls off the lip.
+     · THE BROKEN BED s 742-878   two mesas and fifteen basalt pillars between: sprint-jump from top to top, pearls over the gaps.
+     · THE JAM        s 955-1075  a log-jam across the gorge at s 1012. Only the flying cut bursts it (VB.targets, saved
+                                  SAVE.vb.o.ggJam). The portage is an earth ramp (terrain) up onto the minus bank and down again, where the wall is open.
+     · THE NARROWS    s 1630-1786 ten-metre walls, shade the whole way (FSHADE), an arch, a sling through it.
+     · KILN-SHELLS: river snails the sun baked shut, in groups. They shove, they do not hurt. Land a jump beside them or let
+       the cut fly and the crust breaks: cured, each leaves a pearl (SAVE.vb.o.ggK<n> per group).
+     · THE MOUNTAIN: a real silhouette over the crown, drawn through the haze from the pass, fading as he reaches its foot.
+   Solids here are COLL circles (rims and pillars carry a top: stand on them), all switched off when the river is wet.
+   Interfaces: GRG.reaches / pillars / rims / kiln / jam, ggBurstJam(), __fm.gorge. */
+const GRG = { on: !LEGACY && typeof RD !== 'undefined' && RD.on, errors: [], reaches: [], pillars: [], rims: [], coll: [], kiln: [], groups: [], jam: null, cured: 0, wasAir: false, tris: 0 };
+function ggAt(s, off) { const q = rdAt(s); return [q[0] - q[3] * off, q[1] + q[2] * off, q[2], q[3]]; }
+function ggQ(md, a, b, c, d, cl, o) { foT(md, a, b, c, cl, o); foT(md, a, c, d, cl, o); }
+/* rock in strata: an n-sided column of slabs, each its own leaning grey, a baked top where he may stand */
+function ggColumn(md, x, z, y0, y1, r, n, seed, o) {
+  o = o || {}; const rnd = mulberry32(seed | 0), slabs = Math.max(2, Math.round((y1 - y0) / (o.slab || 0.95))), a0 = rnd() * TAU, ex = o.ex || 1, taper = o.taper === undefined ? 0.14 : o.taper;
+  for (let k = 0; k < slabs; k++) {
+    const ya = lerp(y0, y1, k / slabs), yb = lerp(y0, y1, (k + 1) / slabs), rr = r * (1 + taper - taper * k / (slabs - 1)) * (k === slabs - 1 ? 1 : 0.95 + rnd() * 0.12), g = 0.3 + rnd() * 0.2;
+    const B = 1 + (yb - ya) * (o.lean === undefined ? 0.55 : o.lean) / rr; let cl = [g, g * 0.95, g * 0.93];      // every slab leans (a frustum): grey + leaning is bedded rock to the painter, grey + plumb is masonry
+    if (o.tint) cl = mix3(cl, o.tint, 0.4); const lid = k === slabs - 1 && o.top ? o.top : mix3(cl, [0.66, 0.6, 0.52], 0.4);
+    for (let i = 0; i < n; i++) { const a = a0 + i / n * TAU, b = a0 + (i + 1) / n * TAU, ca = Math.cos(a) * rr * ex, sa = Math.sin(a) * rr, cb = Math.cos(b) * rr * ex, sb = Math.sin(b) * rr, f = i % 2 ? 0.9 : 1;
+      ggQ(md, [x + ca * B, ya, z + sa * B], [x + cb * B, ya, z + sb * B], [x + cb, yb, z + sb], [x + ca, yb, z + sa], [cl[0] * f, cl[1] * f, cl[2] * f], [Math.cos((a + b) / 2), 0, Math.sin((a + b) / 2)]);
+      foT(md, [x, yb + (k === slabs - 1 ? 0.06 : 0), z], [x + ca, yb, z + sa], [x + cb, yb, z + sb], lid, [0, 1, 0]); }
+  }
+}
+/* a squared block lying along (dx,dz): the arch's lintel, the leaning slabs */
+function ggBox(md, c, dx, dz, L, W, H, cl, tilt) {
+  const nx = -dz, nz = dx, P8 = (u, v, h) => [c[0] + dx * u + nx * v, c[1] + h + u * (tilt || 0), c[2] + dz * u + nz * v], l = L / 2, w = W / 2, d = mix3(cl, [0.1, 0.1, 0.12], 0.3);
+  ggQ(md, P8(-l, -w, H), P8(l, -w, H), P8(l, w, H), P8(-l, w, H), mix3(cl, [0.66, 0.6, 0.52], 0.3), [0, 1, 0]); ggQ(md, P8(-l, -w, 0), P8(l, -w, 0), P8(l, w, 0), P8(-l, w, 0), d, [0, -1, 0]);
+  ggQ(md, P8(-l, -w, 0), P8(l, -w, 0), P8(l, -w, H), P8(-l, -w, H), cl, [-nx, 0, -nz]); ggQ(md, P8(-l, w, 0), P8(l, w, 0), P8(l, w, H), P8(-l, w, H), cl, [nx, 0, nz]);
+  ggQ(md, P8(-l, -w, 0), P8(-l, w, 0), P8(-l, w, H), P8(-l, -w, H), d, [-dx, 0, -dz]); ggQ(md, P8(l, -w, 0), P8(l, w, 0), P8(l, w, H), P8(l, -w, H), d, [dx, 0, dz]);
+}
+function ggColl(x, z, r, top) { const c = addColl(x, z, r, top); GRG.coll.push(c); return c; }
+/* the walls of a reach: buttresses of strata standing out of the banks, dead-fall and roots hung down them, boulders at their feet */
+function ggWalls(md, R, seed) {
+  const rnd = mulberry32(seed);
+  for (let s = R.a + 14; s < R.b - 12; s += 7 + rnd() * 5) for (const side of [-1, 1]) {
+    if (R.k === 'jam' && side < 0 && s > 972 && s < 1058) continue;      // the portage
+    const wd = side > 0 && (R.k === 'stair' || R.k === 'broken') ? 7 : 0, d = R.w + wd + 1.5 + rnd() * 4.5, q = ggAt(s, side * d), g = groundH(q[0], q[1]), gb = groundH(...ggAt(s, side * (R.w + wd - 2)).slice(0, 2)), top = groundH(...ggAt(s, side * (R.w + wd + 9)).slice(0, 2));
+    if (top - gb < 1.6) continue;
+    const big = rnd() < 0.45, r = big ? 3.2 + rnd() * 1.6 : 1.8 + rnd() * 1.2;
+    ggColumn(md, q[0], q[1], gb - 0.8, Math.max(g + 1.2, top + (big ? 0.6 + rnd() * 2.2 : -1 - rnd() * 1.5)), r, big ? 6 : 5, seed * 31 + (s | 0) * 7 + side, { ex: 0.8 + rnd() * 0.5, slab: 1.1 + rnd() * 0.7, tint: rnd() < 0.3 ? [0.5, 0.36, 0.28] : null });
+    if (rnd() < 0.42) { const f = ggAt(s + 3, side * (R.w + wd - 1.5 - rnd() * 2)); foRock(md, f[0], f[1], 0.8 + rnd() * 1.1, { tall: 0.5 + rnd() * 0.3 }); }
+    if (rnd() < 0.3) { const a = ggAt(s + 4, side * (R.w + wd + 7)), b = ggAt(s + 5 + rnd() * 3, side * (R.w + wd - 3));      // dead-fall, tipped over the lip
+      foTrunk(md, [a[0], groundH(a[0], a[1]) + 0.5, a[1]], [b[0], groundH(b[0], b[1]) + 0.25, b[1]], 0.34 + rnd() * 0.15, 0.16, rnd() < 0.5 ? col(0x8a7a66) : col(0x6e5038), col(0x4a3a2c)); }
+    if (rnd() < 0.35) for (let k = 0; k < 3; k++) { const a = ggAt(s - 3 + k * 0.9, side * (R.w + wd + 6)), b = ggAt(s - 3 + k * 1.6 + rnd(), side * (R.w + wd - 0.5));      // roots down the face
+      brhBeam(md, [a[0], groundH(a[0], a[1]) + 0.2, a[1]], [b[0], groundH(b[0], b[1]) + 0.1, b[1]], 0.13, col(0x4a3a2c), 0.05, true); }
+  }
+}
+function ggPearl(s, off, h, kind) { const q = ggAt(s, off); return rdPearlAdd(q[0], supportYAt(q[0], q[1], 1e4) + h, q[1], kind || 'ground'); }
+function ggPlace(name, R, fn) { const c = ggAt((R.a + R.b) / 2, 0); const m = rdKeep(wkPlace(name, c[0], c[1], fn)); if (m && WK.places[name]) GRG.tris += WK.places[name].tris; return m; }
+
+function ggStair(R) {
+  ggPlace('ggStair', R, md => { ggWalls(md, R, 11);
+    const rim = (s0, up, k) => { for (let j = 0; j < 4; j++) { if (j === (k + 1) % 4) continue;      // one walking gap in every riser
+        const off = 6.6 + j * 3.7, sc = up ? s0 + 1.7 : s0 + 1.3, q = ggAt(sc, off), hi = ggAt(up ? s0 + 8 : s0 - 6, off), lo = ggAt(up ? s0 - 4 : s0 + 7, off);
+        const top = groundH(hi[0], hi[1]) + 0.1, foot = groundH(lo[0], lo[1]) - 0.5, r = 2.05;
+        ggColumn(md, q[0], q[1], foot, top, r, 6, 500 + k * 10 + j, { slab: 0.62, taper: 0.05, top: [0.62, 0.5, 0.34] });
+        GRG.rims.push(Object.assign(ggColl(q[0], q[1], r - 0.15, top), { s: sc, off })); } };
+    for (let k = 0; k < 4; k++) rim(394 + k * 20, true, k);
+    rim(486, false, 4); rim(499, false, 5);
+    for (const [s, off, r] of [[404, 15, 1.3], [425, 8, 1.0], [447, 16, 1.5], [470, 7, 1.1], [478, 15, 0.9]]) { const q = ggAt(s, off); foRock(md, q[0], q[1], r, { tall: 0.55 }); }
+  });
+  for (let k = 0; k < 4; k++) { ggPearl(403 + k * 20, 8 + (k % 2) * 6, 0.9); ggPearl(409 + k * 20, 14 - (k % 2) * 6, 0.9); }
+  for (const [s, h] of [[487.5, 1.6], [490.5, 1.5], [493.5, 1.0]]) { const q = ggAt(s, 11), t = ggAt(480, 11); rdPearlAdd(q[0], groundH(t[0], t[1]) + h, q[1], 'jump'); }      // off the lip: the jump-sprint takes all three
+}
+function ggBroken(R) {
+  const t0 = ggAt(768, 11), t1 = ggAt(852, 11), y0 = groundH(t0[0], t0[1]), y1 = groundH(t1[0], t1[1]), N = 15;
+  for (let k = 0; k < N; k++) { const s = 776.5 + k * 5, off = 11 + 2.8 * Math.sin(k * 1.1), q = ggAt(s, off); GRG.pillars.push({ s, off, x: q[0], z: q[1], top: lerp(y0, y1, k / (N - 1)) + 0.02, r: 1.75 }); }
+  ggPlace('ggBroken', R, md => { ggWalls(md, R, 23);
+    GRG.pillars.forEach((p, k) => { ggColumn(md, p.x, p.z, groundH(p.x, p.z) - 0.6, p.top, p.r + 0.1, 6, 900 + k, { slab: 0.8, taper: 0.1, top: [0.62, 0.5, 0.34], tint: k % 4 === 0 ? [0.5, 0.36, 0.28] : null }); p.c = ggColl(p.x, p.z, p.r, p.top); });
+    // fallen columns in the slots, so the bed between reads as broken, not swept
+    const rnd = mulberry32(77);
+    for (let k = 0; k < 9; k++) { const q = ggAt(780 + k * 7 + rnd() * 3, 4 + rnd() * 3 + (k % 2) * 11); foRock(md, q[0], q[1], 0.7 + rnd() * 0.9, { tall: 0.4 + rnd() * 0.4 }); }
+  });
+  for (let k = 0; k < N - 1; k += 2) { const a = GRG.pillars[k], b = GRG.pillars[k + 1]; rdPearlAdd((a.x + b.x) / 2, a.top + 1.35, (a.z + b.z) / 2, 'jump'); }
+  ggPearl(766, 11, 0.9); ggPearl(853, 11, 0.9);
+}
+function ggJamBuild(R) {
+  ggPlace('ggJam', R, md => { ggWalls(md, R, 37); });
+  const S = 1012, c = ggAt(S, 0), dx = c[2], dz = c[3], nx = -dz, nz = dx, rnd = mulberry32(5), J = GRG.jam = { s: S, x: c[0], z: c[1], dx, dz, y: groundH(c[0], c[1]), logs: [], coll: [], open: vbOpened('ggJam'), t: -1 };
+  for (let k = 0; k < 18; k++) { const row = k % 3, off = -0.5 + (k / 3 | 0) * 2.9 + row * 1.0 + rnd() * 1.5, L = 6 + rnd() * 3.5, r = 0.42 + rnd() * 0.2, u = (row - 1) * 0.75 + (rnd() - 0.5) * 0.5, yaw = (rnd() - 0.5) * 0.7;
+    const cx = c[0] + nx * off + dx * u, cz = c[1] + nz * off + dz * u, cy = groundH(cx, cz) + 0.45 + row * 0.95 + rnd() * 0.25, ax = nx * Math.cos(yaw) + dx * Math.sin(yaw), az = nz * Math.cos(yaw) + dz * Math.sin(yaw), md = MD(), tl = (rnd() - 0.5) * 0.9;
+    brhBeam(md, [-ax * L / 2, -tl, -az * L / 2], [ax * L / 2, tl, az * L / 2], r, k % 4 === 0 ? col(0x8a7a66) : k % 3 ? col(0x5a4030) : col(0x6e5038), r * 0.7, true);
+    brhBeam(md, [ax * L * 0.2, 0, az * L * 0.2], [ax * L * 0.2 + dx * 0.9, 1.3 + rnd(), az * L * 0.2 + dz * 0.9], r * 0.3, col(0x4a3a2c), 0.03, true);
+    const m = mdMesh(md, WORLD_MAT, false); m.position.set(cx, cy, cz); m.name = 'ggLog'; m.visible = !J.open; scene.add(m);
+    J.logs.push({ m, x: cx, y: cy, z: cz, vx: 0, vy: 0, vz: 0, w: (rnd() - 0.5) * 5, wz: (rnd() - 0.5) * 4, off }); }
+  for (let off = 0; off <= 13.6; off += 4.5) { const q = ggAt(S, off), k = ggColl(q[0], q[1], 2.7); k.off = J.open; J.coll.push(k); }
+  for (const off of [1, 6, 11]) { const q = ggAt(S, off); VB.targets.push({ k: 'ggJam', x: q[0], y: J.y + 1.5, z: q[1], r: 4.2, done: () => J.open || !!RD.wet, hit() { ggBurstJam(); } }); }
+  for (const off of [0, 4, 8]) ggPearl(S + 9, off, 0.9);
+  for (const [s, off] of [[946, 0], [962, -2], [978, 2]]) ggPearl(s, off, 0.9);
+  RD.marks.push({ n: 'log-jam', x: Math.round(J.x), z: Math.round(J.z) });
+}
+function ggBurstJam(quiet) {
+  const J = GRG.jam; if (!J || J.open) return; J.open = true; for (const c of J.coll) c.off = true;
+  if (quiet) { for (const l of J.logs) l.m.visible = false; return; }
+  J.t = simTick; vbOpen('ggJam');
+  for (const l of J.logs) { const k = 7 + Math.random() * 8; l.vx = J.dx * k + (Math.random() - 0.5) * 5; l.vz = J.dz * k + (Math.random() - 0.5) * 5; l.vy = 5 + Math.random() * 7; }
+  SFX.grind(); SFX.thump(true); CAM.shake = Math.max(CAM.shake, 0.6);
+  for (const off of [0, 4, 8, 12]) { const q = ggAt(J.s, off); burst(psDust, q[0], J.y + 1, q[1], 26, 4.5, 3, 1.3); }
+  burst(psSparkle, J.x, J.y + 1.6, J.z, 40, 4, 3, 1.1);
+  showCaption('The jam bursts. The road is open.', 2600); rdBeat('jam', 'log-jam', J.x, J.z);
+}
+function ggNarrows(R) {
+  ggPlace('ggNarrows', R, md => { ggWalls(md, R, 53);
+    const A = ggAt(1716, 0), dx = A[2], dz = A[3];
+    for (const side of [-1, 1]) { const q = ggAt(1716, side * 10.2), g = groundH(q[0], q[1]); ggColumn(md, q[0], q[1], g - 1, g + 9.2, 2.5, 6, 1700 + side, { slab: 1.3, taper: 0.18 }); ggColl(q[0], q[1], 2.3); }
+    const gy = groundH(A[0], A[1]); ggBox(md, [A[0], gy + 8.6, A[1]], -dz, dx, 26, 3.4, 2.3, [0.42, 0.4, 0.39]); ggBox(md, [A[0] + dx * 0.4, gy + 10.9, A[1] + dz * 0.4], -dz, dx, 15, 2.6, 1.3, [0.34, 0.33, 0.33], 0.03);
+    // leaning slabs against the walls: the narrows is roofed in places
+    for (const [s, side] of [[1662, 1], [1684, -1], [1742, 1], [1760, -1]]) { const q = ggAt(s, side * 8.5), g = groundH(q[0], q[1]); ggBox(md, [q[0], g + 5.4, q[1]], -dz * side, dx * side, 12, 5.5, 0.9, [0.38, 0.36, 0.36], 0.42); }
+    for (const [s, off, r] of [[1650, 5, 1.2], [1675, -1, 0.9], [1698, 6, 1.4], [1733, 4, 1.0], [1752, 0, 1.3], [1770, 6, 1.1]]) { const q = ggAt(s, off); foRock(md, q[0], q[1], r, { tall: 0.6 }); }
+  });
+  for (let s = R.a + 26; s < R.b - 22; s += 8) { const q = ggAt(s, 0); FSHADE.push({ x: q[0], z: q[1], r: 9 }); }      // the walls' own shade, the whole way
+  for (let s = 1652; s < 1690; s += 9) ggPearl(s, 2.5 * Math.sin(s), 0.9);
+}
+/* KILN-SHELLS: a crust (rust) and what is under it (river-pale) */
+function ggShellMesh(cured, sd) { const md = MD(); ggColumn(md, 0, 0, 0, cured ? 0.42 : 0.62, cured ? 0.34 : 0.5, 6, sd, { slab: 0.21, taper: 0.5, tint: cured ? [0.62, 0.9, 1.25] : [0.75, 0.3, 0.12], top: cured ? [0.85, 0.97, 1] : [0.5, 0.2, 0.1] });
+  if (!cured) for (let k = 0; k < 3; k++) { const a = k * 2.1 + sd; brhBeam(md, [Math.cos(a) * 0.3, 0.5, Math.sin(a) * 0.3], [Math.cos(a) * 0.5, 0.95, Math.sin(a) * 0.5], 0.07, col(0x3a2018), 0.02, true); }
+  const m = mdMesh(md, WORLD_MAT, false); m.visible = false; scene.add(m); return m; }
+function ggKilnGroup(s, off, n) {
+  const gi = GRG.groups.length, c = ggAt(s, off), G = { i: gi, x: c[0], z: c[1], open: vbOpened('ggK' + gi), list: [] }; GRG.groups.push(G);
+  for (let k = 0; k < n; k++) { const a = k / n * TAU + gi, x = c[0] + Math.cos(a) * 1.9, z = c[1] + Math.sin(a) * 1.9, K = { g: G, x, z, hx: x, hz: z, open: G.open, crust: ggShellMesh(false, gi * 9 + k), soft: ggShellMesh(true, gi * 9 + k), ph: k * 1.7, cd: 0 };
+    K.pearl = rdPearlAdd(x, supportYAt(x, z, 1e4) + 0.9, z, 'jar', K); G.list.push(K); GRG.kiln.push(K); if (K.open) GRG.cured++; }
+  VB.targets.push({ k: 'ggK' + gi, get x() { return G.list[0].x; }, y: supportYAt(c[0], c[1], 1e4) + 0.6, get z() { return G.list[0].z; }, r: 3.6, done: () => G.list.every(K => K.open) || !!RD.wet, hit() { for (const K of G.list) ggCure(K, 'cut'); } });
+}
+function ggCure(K, how) {
+  if (K.open) return; K.open = true; GRG.cured++; const y = supportYAt(K.x, K.z, 1e4); K.pearl.x = K.x; K.pearl.z = K.z; K.pearl.y = y + 0.9; K.pearl.m.position.set(K.x, y + 0.9, K.z);
+  burst(psSparkle, K.x, y + 0.5, K.z, 16, 2.2, 2, 0.8); burst(psDust, K.x, y + 0.3, K.z, 8, 1.6, 1, 0.5); SFX.pop(); SFX.chime(1.2 + Math.random() * 0.4); rdBeat('cure', 'kiln-shell ' + how, K.x, K.z);
+  if (K.g.list.every(q => q.open)) vbOpen('ggK' + K.g.i);
+}
+/* the Wyrm's mountain: a silhouette over the crown, drawn through the haze */
+function ggMountain() {
+  const md = MD(), N = 14, H = [0, 50, 105, 160, 205, 238, 262], RR = [300, 232, 170, 112, 66, 30, 0], rnd = mulberry32(99), ring = [];
+  for (let k = 0; k < H.length; k++) { ring.push([]); for (let i = 0; i < N; i++) { const a = i / N * TAU, r = RR[k] * (0.8 + rnd() * 0.42), lean = k * 5; ring[k].push([Math.cos(a) * r + lean, H[k] + (k && k < 6 ? (rnd() - 0.5) * 20 : 0), Math.sin(a) * r - lean * 0.6]); } }
+  for (let k = 0; k < H.length - 1; k++) for (let i = 0; i < N; i++) { const j = (i + 1) % N, t = k / (H.length - 2), f = 0.82 + rnd() * 0.3, snow = k >= 4 && rnd() < 0.7;
+    const cl = snow ? [0.86 * f, 0.9 * f, 0.98 * f] : mix3([0.3, 0.31, 0.44], [0.5, 0.5, 0.63], t).map(v => v * f);
+    md.p.push(...ring[k][i], ...ring[k][j], ...ring[k + 1][j], ...ring[k][i], ...ring[k + 1][j], ...ring[k + 1][i]); for (let v = 0; v < 6; v++) md.c.push(cl[0], cl[1], cl[2]); }
+  const m = mdMesh(md, new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide }), false);
+  m.position.set(CROWN.x + 40, groundH(CROWN.x, CROWN.z) - 30, CROWN.z + 60); m.scale.set(1.45, 1.9, 1.45); m.name = 'ggMountain'; m.visible = false; m.frustumCulled = false; scene.add(m); GRG.mount = m;
+}
+function ggInit() {
+  const R = ggReliefAt.R; GRG.reaches = R;
+  ggStair(R[0]); ggBroken(R[1]); ggJamBuild(R[2]); ggNarrows(R[3]);
+  for (const [s, off, n] of [[438, 12, 3], [640, 4, 3], [857, 12, 3], [996, 3, 4], [1175, -2, 3], [1738, 3, 4], [1960, 2, 3], [2200, -2, 3]]) ggKilnGroup(s, off, n);
+  ggMountain();
+  { const f = rdSetWet; rdSetWet = function (w) { f(w); ggSetWet(w); }; }
+  { const f = rdTick; rdTick = function () { f(); ggTick(); }; }
+  { const f = rdAnimate; rdAnimate = function (now) { f(now); ggAnimate(now); }; }
+  { const f = rdApplySave; rdApplySave = function () { f(); ggApplySave(); }; }
+  rdApplySave();
+}
+function ggApplySave() {
+  const J = GRG.jam, o = vbOpened('ggJam'); if (J) { J.open = o; J.t = -1; for (const c of J.coll) c.off = o || !!RD.wet; for (const l of J.logs) { l.m.visible = !o && !RD.wet; l.m.position.set(l.x, l.y, l.z); l.m.rotation.set(0, 0, 0); } }
+  GRG.cured = 0; for (const G of GRG.groups) { const g = vbOpened('ggK' + G.i); for (const K of G.list) { K.open = g; if (g) GRG.cured++; } }
+}
+function ggSetWet(w) { for (const c of GRG.coll) c.off = !!w; const J = GRG.jam; if (J) { for (const c of J.coll) c.off = !!w || J.open; for (const l of J.logs) l.m.visible = !w && !J.open; } if (w) for (const K of GRG.kiln) { K.crust.visible = false; K.soft.visible = false; } }
+function ggTick() {
+  if (RD.wet || !(P.x > 180 && inForestQ(P.x, P.z))) { GRG.wasAir = P.air; return; }
+  const landed = GRG.wasAir && !P.air && PF.landV > 5 && !RD.fly; GRG.wasAir = P.air;
+  for (const K of GRG.kiln) { const dx = P.x - K.x, dz = P.z - K.z; if (dx > 14 || dx < -14 || dz > 14 || dz < -14) continue; const d = Math.hypot(dx, dz) || 1;
+    if (K.open) continue;
+    if (!GRG.told && d < 9) { GRG.told = 1; showCaption('Kiln-shells: the sun baked them shut. Land a jump beside them, or let the cut fly.', 4200); rdBeat('see', 'kiln-shells', K.x, K.z); }
+    if (landed && d < 3.2) { ggCure(K, 'leap'); continue; }
+    if (K.cd > 0) K.cd--;
+    if (d < 8 && d > 0.8 && Math.hypot(K.x - K.hx, K.z - K.hz) < 7) { const nx = K.x + dx / d * 1.5 / 60, nz = K.z + dz / d * 1.5 / 60; if (Math.abs(supportYAt(nx, nz, 1e4) - supportYAt(K.x, K.z, 1e4)) < 0.3) { K.x = nx; K.z = nz; } }
+    if (d < 0.95 && !P.air && K.cd <= 0 && Math.abs(P.fy - supportYAt(K.x, K.z, 1e4)) < 1) { K.cd = 50; P.vx += dx / d * 7; P.vz += dz / d * 7; SFX.thump(false); burst(psDust, K.x, P.fy + 0.3, K.z, 6, 1.4, 0.8, 0.4); } }
+  const J = GRG.jam; if (J && !J.open && !GRG.toldJ && Math.hypot(P.x - J.x, P.z - J.z) < 17) { GRG.toldJ = 1; showCaption('A log-jam. Hold the sword until the glass rings, then let the cut fly. Or take the portage round.', 4600); rdBeat('see', 'log-jam', J.x, J.z); }
+  if (!GRG.inReach || (simTick & 31) === 0) { let k = ''; const pr = __ggS(P.x, P.z); for (const r of GRG.reaches) if (pr > r.a && pr < r.b) k = r.k; if (k && k !== GRG.inReach && !(GRG.seen || (GRG.seen = {}))[k]) { GRG.seen[k] = 1; rdBeat('reach', k, P.x, P.z); showCaption({ stair: 'THE STAIR', broken: 'THE BROKEN BED', jam: 'THE JAM', narrows: 'THE NARROWS' }[k], 2200); } GRG.inReach = k || ' '; }
+}
+function __ggS(x, z) { return riverAt(x, z)[1] * RIVER_LEN; }
+function ggAnimate(now) {
+  const t = now * 0.001, J = GRG.jam;
+  if (GRG.mount) { const d = Math.hypot(P.x - CROWN.x, P.z - CROWN.z), v = P.x > 150 && inForestQ(P.x, P.z) && d > 300 && Math.hypot(P.x - 1354, P.z - 583) > 170;   /* not from the market: its view has no draw call to spare (kit.gate) */ GRG.mount.visible = v; if (v) GRG.mount.material.opacity = clamp((d - 300) / 380, 0, 0.92); }
+  if (RD.wet) return;
+  /* the 18 logs are 18 draws: only within sight of the jam (they stood in the Tortoise's pit budget from across the world) */
+  if (J && J.t < 0 && J.logs.length) { const l0 = J.logs[0], nearJ = !J.open && !RD.wet && Math.hypot(l0.x - P.x, l0.z - P.z) < 190; for (const l of J.logs) l.m.visible = nearJ; }
+  if (J && J.t >= 0) { const dt = 1 / 60, age = (simTick - J.t) / 60; for (const l of J.logs) { if (!l.m.visible) continue; l.vy -= 20 * dt; l.m.position.x += l.vx * dt; l.m.position.y += l.vy * dt; l.m.position.z += l.vz * dt; l.m.rotation.x += l.w * dt; l.m.rotation.z += l.wz * dt;
+      if (age > 2.6 || l.m.position.y < J.y - 3) l.m.visible = false; } if (age > 2.8) J.t = -1; }
+  for (const K of GRG.kiln) { const dx = K.x - P.x, dz = K.z - P.z, near = dx * dx + dz * dz < 120 * 120; K.crust.visible = near && !K.open; K.soft.visible = near && K.open; if (!near) continue;
+    const m = K.open ? K.soft : K.crust, y = supportYAt(K.x, K.z, 1e4), hop = Math.abs(Math.sin(t * (K.open ? 2.2 : 4.5) + K.ph)); m.position.set(K.x, y + hop * (K.open ? 0.12 : 0.3), K.z); m.rotation.y = K.ph + (K.open ? t * 0.6 : Math.atan2(-dx, -dz)); }
+}
+if (GRG.on) { try { ggInit(); } catch (e) { GRG.errors.push(e.message); console.error('r58 gorge', e); } }
+window.__telemetryHooks.push(T => { T.gorge = { on: GRG.on, errors: GRG.errors, tris: GRG.tris, pillars: GRG.pillars.length, rims: GRG.rims.length, kiln: GRG.kiln.length, cured: GRG.cured, jamOpen: !!(GRG.jam && GRG.jam.open), reach: GRG.inReach || '' }; });
+</script>
+<script>
+/* ═══════════════════ r59 — THE SHADEFAN GOES WITH YOU (cycle 28, lane bet/fanroad) ═══════════════════
+   r57 is her body and her legs; this part is how she is met, how she sounds, and what she does before she is his.
+   WHERE SHE IS MET. From quest 4 (the road opens): the dry bay below Brightharbor, on the way to Cinder Pass, 45 m from the slip, so the long
+     walk is never on foot. If he passes her by she is at the forest camp; after the flood she waits on the headland east of the lighthouse.
+   TWO FILMS on r13's cnPlay, both skippable and pausable (ids in r40's pause list):
+     mtSight  (once, on first coming down to the bay)  a shut quill on the ridge of the pass; it opens; she runs down to the bay. SAVE.mt.s
+     mtMeet   (once, on the offer)  hand out · her beak comes down to it · the fan opens over them both · he is in the saddle, a card. SAVE.mt.o
+   MANNERS (MT.wild). Run at her and she shies off, twice at most. Walk up and the prompt offers a hand.
+   VOICE. MT.voice(kind, vol): whistle call trill coo balk huff clack rustle, placed where she stands, on the effects bus, far ones with the hall.
+     MT.foot(side, gallop): sand or stone under a heavy foot, breath with the stride. A wind bed that opens with speed and flutters with the fan.
+   Private: FN. Telemetry __fm.fanroad. */
+const FNR = { off: true, sightings: 0, meets: 0, shy: 0, voices: {}, wind: 0 };
+if (!LEGACY && !MT.off) (function () {
+  FNR.off = false;
+  const M = MT, V = [0, 0];
+  /* ───────── voice ───────── */
+  const out = () => (typeof SCO !== 'undefined' && SCO.fx) || master;
+  function sing(o) {
+    const t = AC.currentTime + (o.at || 0), g = AC.createGain(), f = o.f, n = f.length - 1; let head = g;
+    g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(o.vol, t + Math.min(0.05, o.dur * 0.2)); g.gain.setValueAtTime(o.vol, t + o.dur * 0.6); g.gain.exponentialRampToValueAtTime(0.0001, t + o.dur);
+    const bp = AC.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.setValueAtTime(o.bp || 1200, t); if (o.bp2) bp.frequency.linearRampToValueAtTime(o.bp2, t + o.dur); bp.Q.value = o.q || 0.9; bp.connect(g);
+    let lfo = null, lg = null; if (o.am) { const a = AC.createGain(); a.gain.value = 1 - o.amd * 0.5; lfo = AC.createOscillator(); lfo.frequency.value = o.am; lg = AC.createGain(); lg.gain.value = o.amd * 0.5; lfo.connect(lg); lg.connect(a.gain); g.connect(a); head = a; lfo.start(t); lfo.stop(t + o.dur + 0.05); }
+    for (const [ty, m, v] of o.p || [['triangle', 1, 1], ['sawtooth', 1.003, 0.35], ['sine', 2, 0.3]]) { const s = AC.createOscillator(), k = AC.createGain(); s.type = ty; k.gain.value = v; for (let i = 0; i <= n; i++) i ? s.frequency.exponentialRampToValueAtTime(f[i] * m, t + o.dur * i / n) : s.frequency.setValueAtTime(f[0] * m, t);
+      if (o.vib) { const q = AC.createOscillator(), qg = AC.createGain(); q.frequency.value = o.vib; qg.gain.value = f[0] * m * 0.025; q.connect(qg); qg.connect(s.frequency); q.start(t); q.stop(t + o.dur + 0.05); } s.connect(k); k.connect(bp); s.start(t); s.stop(t + o.dur + 0.05); }
+    { const b = AC.createGain(); b.gain.value = 5.5; head.connect(b); place(b, o); }      /* the band-pass takes most of it away */
+  }
+  function place(node, o) { let h = node; if (o.pan && AC.createStereoPanner) { h = AC.createStereoPanner(); h.pan.value = o.pan; node.connect(h); } h.connect(out()); if (o.wet && typeof SCO !== 'undefined' && SCO.ambWet) { const w = AC.createGain(); w.gain.value = o.wet; h.connect(w); w.connect(SCO.ambWet); } }
+  MT.voice = function (k, vol) {
+    FNR.voices[k] = (FNR.voices[k] || 0) + 1; if (k === 'call' || k === 'trill' || k === 'coo') M.sing = k === 'call' ? 1.0 : 0.7; if (!AC || !master) return;
+    const d = Math.hypot(P.x - M.x, P.z - M.z), v = (vol === undefined ? 1 : vol) * clamp(1.15 - d / 70, 0.3, 1), pan = M.riding || typeof scoPan !== 'function' ? 0 : scoPan(M.x, M.z) * 0.8, wet = 0.15 + clamp(d / 40, 0, 1) * 0.7, t = AC.currentTime, r = 0.96 + Math.random() * 0.08;
+    if (k === 'whistle') { tone(1500, t, 0.16, 0.045, 'sine', out(), 2100); tone(2000, t + 0.19, 0.26, 0.045, 'sine', out(), 1480); return; }
+    if (k === 'call') { sing({ at: M.riding ? 0 : 0.5, dur: 0.34, f: [300 * r, 430 * r, 400 * r], vol: 0.085 * v, bp: 700, bp2: 1100, vib: 6, pan, wet }); sing({ at: (M.riding ? 0 : 0.5) + 0.36, dur: 0.72, f: [420 * r, 760 * r, 880 * r, 640 * r], vol: 0.11 * v, bp: 1100, bp2: 1900, vib: 7, am: 24, amd: 0.35, pan, wet }); return; }
+    if (k === 'trill') { sing({ dur: 0.62, f: [520 * r, 700 * r, 960 * r], vol: 0.085 * v, bp: 1000, bp2: 2000, am: 27, amd: 0.9, pan, wet: 0.2 }); sing({ at: 0.6, dur: 0.16, f: [820 * r, 1240 * r], vol: 0.06 * v, bp: 1700, pan, wet: 0.2 }); return; }
+    if (k === 'coo') { sing({ dur: 0.30, f: [330 * r, 290 * r], vol: 0.06 * v, bp: 520, am: 17, amd: 0.6, pan, wet: 0.12, p: [['sine', 1, 1], ['triangle', 1, 0.5]] }); sing({ at: 0.34, dur: 0.42, f: [300 * r, 385 * r, 300 * r], vol: 0.06 * v, bp: 560, am: 17, amd: 0.6, pan, wet: 0.12, p: [['sine', 1, 1], ['triangle', 1, 0.5]] }); return; }
+    if (k === 'balk') { sing({ dur: 0.20, f: [880 * r, 1180 * r, 560 * r], vol: 0.085 * v, bp: 1600, q: 0.8, am: 58, amd: 0.6, pan, wet: 0.2, p: [['sawtooth', 1, 0.8], ['triangle', 1.01, 0.8]] }); sing({ at: 0.22, dur: 0.17, f: [760 * r, 430 * r], vol: 0.06 * v, bp: 1300, am: 58, amd: 0.6, pan, wet: 0.2, p: [['sawtooth', 1, 0.8], ['triangle', 1, 0.8]] }); return; }
+    if (k === 'huff') { noiseBurst(t, 0.26, 0.22 * v, 620, 260, 1.1); return; }
+    if (k === 'clack') { for (let i = 0; i < 4; i++) noiseBurst(t + i * 0.11 + (i > 1 ? 0.05 : 0), 0.04, 0.6 * v, 1900 + i * 90, 1500, 5); return; }
+    if (k === 'rustle') { for (let i = 0; i < 7; i++) noiseBurst(t + i * 0.055, 0.075, (0.13 + 0.13 * Math.sin(i / 6 * Math.PI)) * v, 2600 + (i % 2) * 900, 1500, 0.7); return; }
+  };
+  let fn = 0;
+  MT.foot = function (sd, gal) {
+    if (!AC) return; fn = (fn + 1 + (Math.random() * 2 | 0)) % 4; const near = M.riding ? 1 : clamp(1.05 - Math.hypot(P.x - M.x, P.z - M.z) / 34, 0.05, 1), hard = M.x < 100 && brhPavedAt(M.x, M.z), mat = hard ? 'stone' : 'sand', w = clamp(M.spd / M.GAL, 0.2, 1.2), pan = M.riding ? sd * 0.1 : scoPan(M.x, M.z) * 0.8;
+    if (SCO.bank[mat + fn]) scoOut(mat + fn, (hard ? 0.46 : 0.62) * (0.6 + 0.45 * w) * near, pan, 0.66 + Math.random() * 0.08, out()); else SFX.step(!hard);
+    if (gal) { const t = AC.currentTime; noiseBurst(t, 0.085, 0.085 * near, 150, 58, 0.9, 'lowpass'); if (sd > 0 && M.riding) noiseBurst(t + 0.07, 0.11, 0.013 + 0.008 * w, 900, 520, 1.4); }
+  };
+  /* the wind in the fan: one looped bed, made on the first gallop, silent the rest of the time */
+  let W = null;
+  function wind(dt) {
+    const want = M.riding && state === 'play' ? hkSS(8, M.RUN, M.spd) : 0; FNR.wind += (want - FNR.wind) * Math.min(1, dt * 3); if (!AC || (!W && FNR.wind < 0.02)) return;
+    if (!W) { const b = AC.createBuffer(1, AC.sampleRate * 2, AC.sampleRate), a = b.getChannelData(0); for (let i = 0; i < a.length; i++) a[i] = Math.random() * 2 - 1; const s = AC.createBufferSource(), f = AC.createBiquadFilter(), f2 = AC.createBiquadFilter(), g = AC.createGain(); s.buffer = b; s.loop = true; f.type = 'bandpass'; f.Q.value = 0.6; f2.type = 'lowpass'; f2.frequency.value = 2400; g.gain.value = 0; s.connect(f); f.connect(f2); f2.connect(g); g.connect((typeof SCO !== 'undefined' && SCO.amb) || master); s.start(); W = { f, g }; }
+    const k = FNR.wind, fl = 1 - 0.38 * (1 - M.fan) * Math.max(0, Math.sin(M.ph * 2)); W.f.frequency.setTargetAtTime(320 + 620 * k, AC.currentTime, 0.08); W.g.gain.setTargetAtTime(0.13 * k * fl, AC.currentTime, 0.03);
+  }
+  /* ───────── before she is his ───────── */
+  const HOME = () => P.x > 150 ? ['camp', M.camp.x, M.camp.z, 1.2] : flooded() ? ['head', 64, -12, -1.4] : ['bay', 54, 25, -1.9], S = { key: '', shy: 0, flee: null, quiet: 0 };
+  const seen = () => !!(SAVE && SAVE.mt && SAVE.mt.s);
+  function calm() { return state === 'play' && !P.air && P.st !== 'atk' && P.st !== 'hit' && simTick - FT.fightAt > 150 && !frArena() && !(typeof OP !== 'undefined' && OP.ph && !SAVE.op1) && !(CN.cardT > 0) && !CN.seq; }
+  MT.wild = function (step) {
+    const on = QUEST.q >= 4 && M.onLand(); if (!on) { M.g.visible = false; S.key = ''; return; }
+    const h = HOME(); if (S.key !== h[0]) { S.key = h[0]; M.place(h[1], h[2]); M.heading = h[3]; S.flee = null; S.shy = 0; }
+    const d = Math.hypot(P.x - M.x, P.z - M.z), v = Math.hypot(P.vx, P.vz); M.g.visible = d < 190; if (!M.g.visible) return;
+    if (h[0] === 'bay' && !seen() && d < 64 && P.z > -9 && calm()) { if ((S.calm = (S.calm || 0) + DT) > 0.7) { S.calm = 0; sight(); return; } } else S.calm = 0;
+    if (S.flee) { const fd = Math.hypot(S.flee[0] - M.x, S.flee[1] - M.z); if (fd < 1.2 || (S.flee[2] -= DT) < 0) S.flee = null; else { step(Math.atan2(S.flee[0] - M.x, S.flee[1] - M.z), true, 6.4, false, false); return; } }
+    if (d < 7 && v > 4.7 && S.shy < 2 && Math.abs(P.fy - M.y) < 2) { const a = Math.atan2(M.x - P.x, M.z - P.z); for (const o of [0, 0.7, -0.7, 1.4, -1.4]) { const x = M.x + Math.sin(a + o) * 8, z = M.z + Math.cos(a + o) * 8; if (!M.blocked(x, z) && Math.hypot(x - h[1], z - h[2]) < 17) { S.flee = [x, z, 2.2]; break; } }
+      if (S.flee) { S.shy++; FNR.shy++; MT.voice('balk'); M.lineAt = -9999; M.say('She will not be run at. Walk up to her, with your hand open.', 4600); return; } }
+    if (d < 13) { M.tall = lerp(M.tall || 0, d < 9 ? 0.8 : 0.4, DT * 3); const w = M.angD(Math.atan2(P.x - M.x, P.z - M.z), M.heading); if (Math.abs(w) > 0.5) M.heading += Math.sign(w) * Math.min(Math.abs(w), 1.6 * DT); if (!S.quiet) { S.quiet = 1; MT.voice('coo'); } } else { M.tall = (M.tall || 0) * 0.96; if (d > 30) S.quiet = 0; }
+    if (d > 16 && d < 70 && simTick % 720 === 360) MT.voice('call', 0.8);
+    step(M.heading, false, 0, false, false);
+  };
+  /* ───────── the films ───────── */
+  HK.states.mtOffer = (ch, c, o) => { o.set(OFFER0); const I = HK_I, k = c.k || 0, b = Math.sin(performance.now() / 600) * 0.012; o[I.shR] = lerp(0.05, -1.42, k); o[I.shR + 2] = lerp(-0.12, -0.06, k); o[I.elR] = lerp(-0.2, -0.22, k); o[I.torso] = 0.03 + 0.12 * k + b; o[I.head] = -0.06 - 0.22 * k; o[I.head + 1] = 0; };
+  const OFFER0 = hkPose('mtOffer', { torso: [0.04, 0, 0], head: [-0.1, 0, 0], shL: [0.06, 0, 0.12], elL: [-0.22, 0, 0], shR: [0.05, 0, -0.12], elR: [-0.2, 0, 0], hipL: [-0.10, 0, 0.03], kneeL: [0.12, 0, 0], hipR: [0.12, 0, -0.03], kneeR: [0.10, 0, 0] }); HK.fades.mtOffer = 0.25;
+  const io = k => k * k * (3 - 2 * k), at = (x, z, h) => [x, groundH(x, z) + h, z];
+  const drive = () => { for (const k of ['tall', 'reach', 'tilt']) { const w = S.film[k] || 0; M[k] = lerp(M[k] || 0, w, DT * (S.film.rate || 5)); } };
+  function begin(id) { startCine(id); CAM.mode = 'cine'; P.vx = P.vz = 0; P.st = 'idle'; LOCK.t = null; M.film = id; M.act = null; S.film = {}; M.spd = 0; M.skid = M.balk = 0; }
+  function finish() { M.film = null; M.fanWant = undefined; M.reach = M.tall = M.tilt = 0; M.ribbon = false; HK.force = null; endCine(); }
+  function sight() {
+    if (!SAVE.mt) SAVE.mt = {}; SAVE.mt.s = 1; storeSave(); FNR.sightings++; begin('mtSight');
+    const R = [113.5, 13], home = HOME(), px = P.x, pz = P.z;
+    M.place(R[0], R[1]); M.heading = -1.9; M.fanWant = 0.02; M.tall = 1; S.film.tall = 1; M.g.visible = true;
+    cnPlay([
+      { id: 'quill', dur: 2.6, bars: true, from: at(58, 27, 1.2), to: at(58, 27, 1.4), look: at(R[0], R[1], 1.0), fov: [15, 12.5], ease: 'lin', on() { S.film.t = 0; }, tick(k, t) { drive(); if (!S.film.a && t > 1.1) { S.film.a = 1; MT.voice('call', 1.4); } } },
+      { id: 'opens', dur: 2.5, bars: true, from: at(80, 27, 1.0), to: at(80.6, 26.6, 1.0), look: at(R[0], R[1], 1.5), fov: [15, 13], ease: 'out', cap: 'A shadefan. It carries its own evening.', capAt: 0.5, tick(k, t) { drive(); M.fanWant = t > 0.35 ? 1 : 0.02; if (!S.film.b && t > 0.35) { S.film.b = 1; MT.voice('rustle', 1.6); SFX.chime(0.6); } } },
+      { id: 'comes', dur: 3.2, bars: true, from: at(66, 24.5, 0.8), to: at(65, 23.0, 1.1), lookFrom: at(94, 34, 1.6), lookTo: at(60, 26, 1.7), fov: [38, 50], ease: 'io', on() { M.place(93, 35); M.heading = Math.atan2(home[1] - M.x, home[2] - M.z); M.spd = 10; S.film.tall = 0; M.fanWant = undefined; },
+        tick() { drive(); const d = Math.hypot(home[1] - M.x, home[2] - M.z); if (d > 6 && !S.film.c) S.step(Math.atan2(home[1] - M.x, home[2] - M.z), true, M.GAL, false, false); else { S.film.c = 1; S.step(M.heading, false, 0, false, false); } } },
+    ], { id: 'mtSight', skippable: true, onEnd() { M.place(home[1], home[2]); M.heading = Math.atan2(px - home[1], pz - home[2]); const y = CAM.yaw; finish(); CAM.yaw = y; simNote('sight'); } });
+  }
+  function simNote(k) { FNR.last = k; }
+  function meet() {
+    if (!SAVE || M.owned || M.film || state !== 'play') return; FNR.meets++;
+    begin('mtMeet');
+    /* the stage: he stands, she faces him two and a half metres off; the lens takes whichever side is open */
+    const a = Math.atan2(M.x - P.x, M.z - P.z), ux = Math.sin(a), uz = Math.cos(a), D = 2.3; let hx = P.x + ux * D, hz = P.z + uz * D; if (M.blocked(hx, hz)) { hx = M.x; hz = M.z; P.x = hx - ux * D; P.z = hz - uz * D; P.fy = groundH(P.x, P.z); }
+    M.place(hx, hz); M.heading = a + Math.PI; P.heading = a; const wx = P.x, wz = P.z, my = Math.max(groundH(wx, wz), groundH(hx, hz));
+    const free = s => { let n = 0; for (const [u, v] of [[1.2, 2.5], [1.2, 4.4], [1.6, 5.4], [-1.6, 1.0], [0.4, 3.4]]) { const x = wx + ux * u + uz * v * s, z = wz + uz * u - ux * v * s; if (!worldSolidAt(x, z) && !wkSolidAt(x, z)) n++; if (Math.abs(groundH(x, z) - my) < 1) n += 0.5; } return n; }, s = free(1) >= free(-1) ? 1 : -1;
+    const Q = (u, v, h) => { const x = wx + ux * u + uz * v * s, z = wz + uz * u - ux * v * s; return [x, Math.max(my, groundH(x, z) + 0.12) + h, z]; };
+    const road = P.x < 150 ? Math.atan2(112 - hx, 38 - hz) : Math.atan2(rdAt(120)[0] - hx, rdAt(120)[1] - hz), rx = Math.sin(road), rz = Math.cos(road), R = (u, v, h) => { const x = hx + rx * u + rz * v, z = hz + rz * u - rx * v; return [x, Math.max(groundH(hx, hz), groundH(x, z) + 0.12) + h, z]; };
+    const rs = !worldSolidAt(R(4.5, 2.4, 0)[0], R(4.5, 2.4, 0)[2]) ? 1 : -1; let arm = 0; const hand = k => { HK.force = { state: 'mtOffer', ctx: { k } }; };
+    M.fanWant = 0.05; M.tall = 0.8; S.film.tall = 1; hand(0);
+    const own = () => { if (M.owned) return; SAVE.mt = Object.assign(SAVE.mt || {}, { o: 1, s: 1 }); M.owned = true; M.placed = true; storeSave(); };
+    cnPlay([
+      { id: 'wary', dur: 2.7, bars: true, from: Q(-1.75, 0.95, 1.05), to: Q(-1.45, 0.8, 1.15), look: Q(2.3, -0.1, 1.95), fov: [44, 40], ease: 'out', cap: 'She has carried her own shade for a long time.', capAt: 0.4, tick(k, t) { drive(); S.film.tilt = t > 1.2 ? 0.3 : 0; hand(io(clamp((t - 0.7) / 1.3, 0, 1))); if (!S.film.a && t > 0.5) { S.film.a = 1; MT.voice('coo'); } } },
+      { id: 'reach', dur: 3.5, bars: true, from: Q(1.2, 3.9, 1.25), to: Q(1.25, 3.4, 1.3), look: Q(1.25, 0, 1.5), fov: [42, 38], tick(k, t) { hand(1); S.film.rate = 2.4; drive(); S.film.tilt = 0; if (t > 0.5) { S.film.tall = 0; S.film.reach = t < 1.5 ? 0.55 : t < 2.0 ? 0.42 : 1; } if (!S.film.b && t > 1.7) { S.film.b = 1; MT.voice('huff', 0.7); } } },
+      { id: 'touch', dur: 2.2, bars: true, from: Q(0.80, 2.5, 1.35), to: Q(0.84, 2.2, 1.35), look: Q(0.8, 0, 1.38), fov: [42, 38], ease: 'out', tick(k, t) { hand(1); S.film.reach = 1.04; S.film.tilt = 0.22 * Math.sin(t * 2.2); drive(); if (!S.film.c && t > 0.5) { S.film.c = 1; MT.voice('coo', 1.2); const q = Q(0.85, 0, 1.35); burst(psSparkle, q[0], q[1], q[2], 8, 0.5, 0.7, 0.8); } } },
+      { id: 'opens', dur: 3.3, bars: true, from: Q(-2.0, 2.5, 0.5), to: Q(-2.5, 2.9, 0.5), look: Q(1.5, 0, 1.9), fov: [48, 52], ease: 'out', on() { own(); M.ribbon = true; }, tick(k, t) { hand(1 - io(clamp((t - 0.9) / 0.8, 0, 1))); S.film.rate = 3.5; S.film.reach = t < 0.5 ? 0.9 : 0.1; S.film.tilt = 0; drive(); M.fanWant = t > 0.35 ? 1.12 : 0.05; if (!S.film.d && t > 0.35) { S.film.d = 1; MT.voice('rustle', 1.7); if (SFX.relief) SFX.relief(); const q = Q(D, 0, 2.6); burst(psSparkle, q[0], q[1], q[2], 16, 1.2, 1.2, 1.0); } if (!S.film.e && t > 1.5) { S.film.e = 1; MT.voice('trill', 1.2); } } },
+      { id: 'saddle', dur: 3.8, bars: true, from: R(5.4, 2.6 * rs, 0.7), to: R(4.8, 1.7 * rs, 0.85), look: R(0, -2.0 * rs, 1.6), fov: [50, 46], ease: 'out', on() { HK.force = null; M.place(hx, hz); M.heading = road; M.fanWant = 1.12; M.reach = 0; S.film = { rate: 5 }; own(); mtMount(true); SFX.jump(); card(); }, tick(k, t) { S.film.tall = t > 0.9 && t < 2.4 ? 1 : 0; drive(); if (!S.film.f && t > 0.9) { S.film.f = 1; MT.voice('call', 1.1); } } },
+    ], { id: 'mtMeet', skippable: true, onEnd(skipped) { own(); M.heading = road; if (CN.cardT > 0 && skipped) CN.cardT = 0.01; finish(); if (!M.riding) { P.st = 'idle'; mtMount(true); } M.fromX = P.x; M.fromZ = P.z; CAM.yaw = road + Math.PI; CAM.pitch = 0.22; CAM.ready = false; M.camK = 1; if (!SAVE.mt.t) { SAVE.mt.t = 1; ft2Teach(M.keys(), () => (M.T.far || 0) > 60, 12); } SAVE.mt.x = Math.round(M.x); SAVE.mt.z = Math.round(M.z); storeSave(); simNote('meet'); } });
+  }
+  function card() { cnCard('A FRIEND FOR THE LONG ROAD', 'The Shadefan', 'she carries her own shade · whistle, and she comes', QUEST.phases | 0, -1, 3.6); const e = el('cnCard'); e.classList.add('verb'); const s = e.querySelector('svg'); if (s) s.remove(); }
+  MT.meet = meet;
+  { const w = MT.wild; MT.wild = function (step) { S.step = step; w(step); }; }
+  { const aw = animateWick; animateWick = function (dtv, now) { wind(Math.min(dtv, 0.05)); aw(dtv, now); }; }
+  window.__telemetryHooks.push(T => { FNR.film = M.film || null; FNR.key = S.key; T.fanroad = FNR; if (window.__fmDebug && !window.__fmDebug.fanMeet) { window.__fmDebug.fanMeet = () => { SAVE.mt = null; M.owned = false; S.key = ''; return HOME(); }; window.__fmDebug.fanSight = () => sight(); } });
+})();
+</script>
+<script>
+/* ═══════════════════ r60 — THE WANING WAKE (cycle 28; high tier only) ═══════════════════
+   PHASE 5  the moon is past full and begins to give its light back. JUMP pressed again in the air, and held (Space / pad west / the JUMP button):
+     he drops the blade's edge to the ground behind him and it lays a wake of moonlight; the wake carries him, low and fast (WN.V m/s), a hand above
+     whatever is under him — sand, sun, a gap, water — for as long as there is light in it (WN.MAX ticks; all of it back the moment his feet are down).
+     steer    the stick bends it (he leans into the turn). Let go: he kicks off it in a small hop. It ends against a wall. One wake to a leap
+              (a flight on the Tether earns another): it goes far, never up.
+     sun      on the wake he is in his own shade (inShadeAt).
+     through  what he rides through is swept off its feet: crabs go on their backs, flyers and small things hang open (the Tether's rule: the next cut
+              weighs one more), boars stumble. Each one gives the wake a little longer. Glassbacks (below) open to nothing else.
+     chains   out of a Tether fling or a Half-moon Step it keeps that speed (WN.n.chT / chS) · the sword pressed on the wake is a WAKE-CUT: he leaves it
+              in a plunge that weighs one more · ROLL or TETHER pressed on it are answered at once, from the air.
+   PLACES   wake-lamps: rings of moonglass on short posts, in a row. ONE wake through every ring of a row lights it for good.
+            the QUAY LAMPS (quest 22, right after the fifth phase: the stars' scene with Pearl waits for them; on the promenade, z -16.5) · a row under the clock (15..28,-35) · a row by the mill (641,391).
+            (the bay is sea again by the fifth phase: nothing of this may stand on the sea bed)
+   CREATURE the GLASSBACK: a crab whose shell has gone to mirror. Every cut rings off it; only the wake under its feet turns it over.
+   NEVER A TRAP  the quay asks only on a save that saw the fifth phase return in this build (SAVE.vb.o.wnAsk), at quest 22, with the verb. Else p6l's trigger is what it was.
+   SAVE     SAVE.vb.seen 5 · SAVE.vb.o.wnAsk / wnQuay / wnTown / wnMill / wnLong / wn* told-flags.     TELEMETRY __fm.verbs.wake
+   WRAPS    tickPlayerBody, tickPlayer, inShadeAt, cbStart, ftHitCrab, tickCrab, respawnLeftBehind, animateWick, updateCamera, cbAnimate, mlRevealTrigger, objectivePoint, nmPayoff5 */
+const WN = { on: !LEGACY, g: null, at: -99, endAt: -99, V: 11.2, H: 0.38, MAX: 100, ch: 100, id: 0, out: 0, camK: 0, fov: 0, need: false, T: {},
+  n: { wakes: 0, ticks: 0, best: 0, swept: 0, flips: 0, cuts: 0, lamps: 0, rows: 0, chT: 0, chS: 0, rings: 0 } };
+if (WN.on) {
+  const W = WN, near = (x, z, r) => Math.hypot(P.x - x, P.z - z) < r, wrapA = a => angLerp(0, a, 1);
+  const once = (k, text, done, secs) => { if (vbOpened(k) || FT2.teach || CN.cardT > 0) return; vbOpen(k); ft2Teach(text, done, secs); };
+  const keyName = () => CN.dev === 'pad' ? '\u25a1' : CN.dev === 'touch' ? 'JUMP' : 'SPACE'; W.keyName = keyName;
+  const riding = () => typeof MT !== 'undefined' && MT.riding;
+  const wnEndFilm = () => (typeof EN !== 'undefined' && EN.on) || (state === 'cine' && /^cn(Coin|Wheel8|End)/.test(CINE.id || ''));   /* the three ending films: their town shots have no triangles to spare */
+  /* not inside a star tower: the climbs are written for the Step, and a jump pressed off a ledge there would become a wake (climbs.gate) */
+  const wnTower = () => { if (typeof SK_B === 'undefined') return false; for (const b of SK_B) { const T = b && b.tower; if (T && Math.hypot(P.x - T.x, P.z - T.z) < 14) return true; } return false; };
+  const maxCh = () => W.MAX + (vbOpened('wnLong') ? 30 : 0);
+
+  /* ───────── voice (kept low: the mix has little room) ───────── */
+  SFX.wnGo = fast => { if (!AC) return; const t = AC.currentTime; noiseBurst(t, 0.34, 0.07, 500, 3800, 1.1); tone(196, t, 0.30, 0.045, 'triangle', null, fast ? 587 : 392); tone(784, t + 0.05, 0.5, 0.022, 'sine', null, 1175); };
+  SFX.wnRun = k => { if (!AC) return; const t = AC.currentTime; noiseBurst(t, 0.22, 0.028, 1800 + 900 * k, 2600, 0.8); };
+  SFX.wnEnd = () => { if (!AC) return; const t = AC.currentTime; noiseBurst(t, 0.16, 0.05, 2600, 600, 1.2); tone(523, t, 0.22, 0.03, 'sine', null, 262); };
+  SFX.wnLamp = i => { if (!AC) return; const t = AC.currentTime, f = [392, 493.9, 587.3, 784][i % 4]; tone(f, t, 1.1, 0.05, 'sine'); tone(f * 2, t + 0.01, 0.7, 0.02, 'triangle'); };
+
+  /* ───────── poses: gather · ride (a skater's crouch, the blade trailing) · the kick off ───────── */
+  HKP('wnGather', { py: -0.10, pelvis: [0.25, -0.5, 0], torso: [0.45, -0.3, 0], chest: [0.3, -0.35, 0], neck: [0.1, 0.4, 0], head: [-0.1, 0.5, 0], hipL: [-1.7, 0, -0.1], kneeL: [1.9, 0, 0], footL: [0.5, 0, 0], hipR: [-1.3, 0, 0.12], kneeR: [1.8, 0, 0], footR: [0.5, 0, 0],
+    shR: [-1.9, -0.5, 0.2], elR: [-1.2, 0, 0], handR: [0.6, 0, 0], shL: [-0.9, 0.3, -0.3], elL: [-1.5, 0, 0], brow: -0.6 });
+  HKP('wnRide', { py: -0.46, pz: 0.06, pelvis: [0.18, 0.55, 0], torso: [0.42, 0.25, 0], chest: [0.20, 0.30, 0], neck: [-0.2, -0.45, 0], head: [-0.42, -0.55, 0], hipL: [-1.55, 0.1, -0.20], kneeL: [1.35, 0, 0], footL: [0.15, 0, 0], hipR: [0.30, 0.35, 0.30], kneeR: [1.05, 0, 0], footR: [0.55, 0, 0],
+    shR: [0.50, 0, 0.55], elR: [-0.15, 0, 0], handR: [0.30, 0, 0], shL: [-1.45, 0.2, -0.55], elL: [-0.55, 0, 0], brow: -0.5, mouth: 0.5, smile: 0.6 });
+  HKP('wnRide2', { py: -0.38, pz: 0.02, pelvis: [0.10, 0.5, 0], torso: [0.34, 0.22, 0], chest: [0.16, 0.26, 0], neck: [-0.2, -0.4, 0], head: [-0.36, -0.5, 0], hipL: [-1.40, 0.1, -0.20], kneeL: [1.15, 0, 0], footL: [0.15, 0, 0], hipR: [0.38, 0.35, 0.30], kneeR: [0.90, 0, 0], footR: [0.6, 0, 0],
+    shR: [0.62, 0, 0.62], elR: [-0.10, 0, 0], handR: [0.22, 0, 0], shL: [-1.30, 0.2, -0.75], elL: [-0.40, 0, 0], brow: -0.3, mouth: 0.5, smile: 0.7 });
+  HKP('wnKick', { py: 0.08, pelvis: [-0.12, 0.2, 0], torso: [-0.22, 0.1, 0], chest: [-0.30, 0.1, 0], neck: [0, -0.1, 0], head: [-0.15, -0.2, 0], hipL: [-0.95, 0, -0.15], kneeL: [1.25, 0, 0], footL: [0.6, 0, 0], hipR: [0.55, 0, 0.18], kneeR: [0.35, 0, 0], footR: [0.85, 0, 0],
+    shR: [-2.55, -0.2, 0.35], elR: [-0.25, 0, 0], handR: [0.9, 0, 0], shL: [0.75, 0, -0.75], elL: [-0.3, 0, 0], brow: 0.5, mouth: 0.7, smile: 0.8 });
+  { const Q = HK.poses, I = HK_I, st = HK.states, fd = HK.fades;
+    st.wnRide = (ch, c, o) => { hkKeys(o, [[0, Q.wnGather], [0.35, Q.wnGather], [1, Q.wnRide, 'out']], c.t); if (c.t >= 1) { const b = 0.5 + 0.5 * Math.sin(CB.T.value * 7); for (let i = 0; i < o.length; i++) o[i] += (Q.wnRide2[i] - o[i]) * b * 0.6; } o[I.pelvis + 2] -= c.lean; o[I.chest + 2] -= c.lean * 0.5; o[I.head + 2] += c.lean * 0.6; o[I.shL + 2] -= Math.max(0, c.lean) * 0.6; o[I.shR + 2] -= Math.min(0, c.lean) * 0.6; }; fd.wnRide = 0.05;
+    st.wnOut = (ch, c, o) => hkKeys(o, [[0, Q.wnRide], [0.45, Q.wnKick, 'out'], [1, Q.wnKick]], c.t); fd.wnOut = 0.06; }
+
+  /* ───────── light: the wake itself ───────── */
+  const NW = 56, VS = 'varying vec2 vU; void main(){ vU = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }';
+  const BM = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  const dyn = (fn, mat) => { const q = MD(); fn(q); const m = mdMesh(q, mat || BM, false); m.frustumCulled = false; m.userData.lensOff = true; return m; };
+  W.pts = []; const _a = new THREE.Vector3(), _b = new THREE.Vector3();
+  function wnFx() {
+    const F = W.fx = {}, g = new THREE.BufferGeometry(), uv = [], ix = [];
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array((NW + 1) * 9), 3)); g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array((NW + 1) * 6), 2));
+    for (let i = 0; i < NW; i++) { const k = i * 3; ix.push(k, k + 1, k + 3, k + 1, k + 4, k + 3, k + 1, k + 2, k + 4, k + 2, k + 5, k + 4); } g.setIndex(ix);
+    /* u: age 0..1 · v: -1 left rim, 0 keel, 1 right rim. Two bright rims that open like a boat's wake, chevrons running back between them, a keel line of white */
+    F.wake = new THREE.Mesh(g, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, premultipliedAlpha: true, uniforms: { wK: { value: 1 }, wT: CB.T }, vertexShader: VS,
+      fragmentShader: 'varying vec2 vU; uniform float wK, wT; void main(){ float y = abs(vU.y), a = vU.x, live = pow(1.0 - a, 1.3); float rim = smoothstep(0.80, 0.93, y) * (1.0 - smoothstep(0.96, 1.0, y)); float keel = (1.0 - smoothstep(0.0, 0.10 + 0.25 * a, y)) * (1.0 - a); float chev = pow(0.5 + 0.5 * sin(y * 7.0 + a * 30.0 + wT * 9.0), 5.0) * (1.0 - y) * 0.55; float film = (1.0 - y * y) * 0.16; float b = (rim * 1.25 + keel * 1.1 + chev + film) * live * wK; vec3 c = mix(vec3(0.16, 0.50, 1.10), vec3(0.92, 0.98, 1.10), clamp(rim + keel, 0.0, 1.0)) * min(b, 1.4); gl_FragColor = vec4(c, clamp(b * 0.55, 0.0, 0.8)); }' }));
+    F.wake.frustumCulled = false; F.wake.renderOrder = 6; F.wake.visible = false; F.wake.userData.lensOff = true; scene.add(F.wake);
+    F.foot = cbGlow([0.30, 0.66, 1.25], false); F.foot.material.uniforms.cbSize.value = 2.2; F.foot.visible = false; scene.add(F.foot);
+    F.tip = cbGlow([0.6, 0.85, 1.3], true); F.tip.material.uniforms.cbSize.value = 1.0; F.tip.visible = false; scene.add(F.tip);
+    /* the bow: a crescent of light he pushes ahead of his feet */
+    const pg = new THREE.PlaneGeometry(2, 2); pg.rotateX(-Math.PI / 2); { const u = pg.attributes.uv; for (let i = 0; i < u.count; i++) u.setXY(i, u.getX(i) * 2 - 1, u.getY(i) * 2 - 1); }
+    F.bow = new THREE.Mesh(pg, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, premultipliedAlpha: true, uniforms: { wK: { value: 0 }, wT: CB.T }, vertexShader: VS,
+      fragmentShader: 'varying vec2 vU; uniform float wK, wT; void main(){ vec2 p = vU; float r = length(p), r2 = length(p - vec2(0.0, -0.34)); float cres = smoothstep(0.98, 0.92, r) * smoothstep(0.93, 1.0, r2) * step(0.0, p.y + 0.2); float glow = exp(-r * 3.0) * 0.35; float b = (cres * (1.1 + 0.25 * sin(wT * 20.0 + p.x * 9.0)) + glow) * wK; gl_FragColor = vec4(mix(vec3(0.22, 0.55, 1.1), vec3(0.95, 1.0, 1.1), cres) * b, clamp(b * 0.6, 0.0, 0.85)); }' }));
+    F.bow.frustumCulled = false; F.bow.renderOrder = 7; F.bow.visible = false; F.bow.userData.lensOff = true; scene.add(F.bow);
+    F.mark = cbGlow([0.55, 0.80, 1.30], true); F.mark.material.uniforms.cbSize.value = 0.26; F.mark.position.set(0.02, 0.30, 0); F.mark.visible = false; if (wick.sword && wick.sword.group) wick.sword.group.add(F.mark);
+  }
+
+  /* ───────── the verb ───────── */
+  const can = () => state === 'play' && vbHas(5) && P.sword && P.hearts > 0 && P.st !== 'hit' && P.st !== 'atk' && PF.dodge <= 0 && !P.sailing && !P.skiffing && !P.skPunting && !P.punting && !FT2S.climb && !VB.step && !GT.s && !HU.c && !roomAt(P.x, P.z) && !riding() && !wnTower();
+  function wnStart() {
+    if (!W.fx) wnFx(); const v0 = Math.hypot(P.vx, P.vz), mv = moveVec(), fling = !!GT.f || simTick - GT.endAt < 30, step = simTick - VB.stepEnd < 30;
+    const h = mv > 0.3 ? Math.atan2(_mv[0], _mv[1]) : v0 > 1.5 ? Math.atan2(P.vx, P.vz) : P.heading;
+    W.g = { t: 0, id: ++W.id, h, v: fling || step ? Math.max(v0, W.V) + 3.5 : Math.max(v0, 6.5), vy: Math.max(Math.min(P.jvy, 3), -6) * 0.5 + 0.9, lean: 0, w: 0, stuck: 0, hit: new Set(), x0: P.x, z0: P.z, boost: fling ? 'tether' : step ? 'step' : '' };
+    if (fling) { W.n.chT++; GT.f = null; } else if (step) W.n.chS++;
+    W.at = -99; W.out = 0; W.used = true; W.n.wakes++; P.st = 'idle'; P.atkN = 0; P.queued = false; P.drawn = true; CB.charge = 0; PF.jumpAt = -99; hkArmed = Math.max(hkArmed, 2.2); P.heading = h;
+    SFX.wnGo(fling || step); rumble({ duration: 160, strong: 0.25, weak: 0.6 }); cbFlash(P.x, P.fy + 0.3, P.z, 1.5, 0, 0.24); CAM.shake = Math.max(CAM.shake, 0.06);
+    if (SAVE && !vbOpened('wnUsed')) vbOpen('wnUsed');
+  }
+  function wnEnd(why) {
+    const g = W.g; if (!g) return; W.g = null; W.endAt = simTick; W.why = why; W.n.best = Math.max(W.n.best, Math.round(Math.hypot(P.x - g.x0, P.z - g.z0))); W.need = IN.jumpHeld; PF.jumped = false; SFX.wnEnd();
+    P.air = true; P.jvy = why === 'let' ? (g.t > 18 ? 3.0 : 1.2) : why === 'wall' ? 1.5 : why === 'spent' ? 2.4 : P.jvy;      /* a hop, not a second jump: the Wake goes far, never up */ if (why === 'let' || why === 'spent') { W.out = 16; burst(psSparkle, P.x, P.fy + 0.2, P.z, 12, 2.2, 1.4, 0.5); cbRing(P.x, P.fy - W.H, P.z, 1.6, 0); }
+    if (why === 'wall') { P.vx *= 0.2; P.vz *= 0.2; }
+  }
+  function wnSweep(g) {
+    cbFoes(o => { if (g.hit.has(o) || o.gtH || Math.hypot(o.x - P.x, o.z - P.z) > (LOCK_BOSSES.includes(o) ? 2.6 : 1.7) || Math.abs(lockY(o) - P.fy - 0.7) > 2.0) return; g.hit.add(o); const y = lockY(o);
+      W.n.swept++; W.ch = Math.min(maxCh(), W.ch + 14); PF.safe = Math.max(PF.safe, 14); P.hitstop = Math.max(P.hitstop, 2); FT.fightAt = simTick; cbFlash(o.x, y, o.z, 1.5, 0, 0.24); burst(psSparkle, o.x, y, o.z, 14, 2.6, 1.6, 0.6); SFX.chime(1.1 + 0.12 * Math.min(5, g.hit.size)); cbPunch(0.03); rumble({ duration: 70, strong: 0.5, weak: 0.3 });
+      if (LOCK_BOSSES.includes(o)) return;
+      if (crabs.includes(o)) { cbFlip(o, o.wnG ? 3.4 : 2.2); o.kdir = [Math.cos(g.h) * (wrapA(Math.atan2(o.x - P.x, o.z - P.z) - g.h) > 0 ? 1 : -1), -Math.sin(g.h) * (wrapA(Math.atan2(o.x - P.x, o.z - P.z) - g.h) > 0 ? 1 : -1)]; o.gtOpen = simTick + GT.STUN; W.n.flips++; }
+      else if (BOARS.includes(o)) { o.st = 'stun'; o.t = 0; o.gtOpen = simTick + GT.STUN; }
+      else { o.gtH = { ph: 'stun', t: 0, ty: o.y !== undefined ? Math.min(o.y, P.fy + 1.3) : P.fy + 1.2 }; o.gtOpen = simTick + GT.STUN; } });
+  }
+  function wnStep() {
+    const g = W.g; g.t++; W.ch--; W.n.ticks++; P.st = 'idle'; P.air = true; PF.jumped = false; P.prevShade = P.shade; P.shade = true; P.healT = 0;
+    const m = moveVec(); let d = 0; if (m > 0.25) { d = wrapA(Math.atan2(_mv[0], _mv[1]) - g.h); g.w += (clamp(d * 4, -2.6, 2.6) - g.w) * 0.16; } else g.w *= 0.8; g.h += g.w * DT; g.lean += (clamp(d, -1, 1) * 0.55 - g.lean) * 0.14;
+    g.v += (W.V - g.v) * (g.v > W.V ? 0.025 : 0.10); const x0 = P.x, z0 = P.z, st = g.v * DT; moveWithCollision(P.x + Math.sin(g.h) * st, P.z + Math.cos(g.h) * st);
+    const mv = Math.hypot(P.x - x0, P.z - z0); g.stuck = mv < st * 0.35 ? g.stuck + 1 : 0; P.vx = (P.x - x0) / DT; P.vz = (P.z - z0) / DT; P.heading = g.h;
+    const sup = supportYAt(P.x, P.z, P.fy + 0.3), hy = sup + W.H; g.vy += (-1.3 - g.vy) * 0.10; P.fy += g.vy * DT; if (P.fy < hy) { P.fy += (hy - P.fy) * 0.4; g.vy = Math.max(g.vy, 0); g.low = 1; } else g.low = P.fy - hy < 0.45 ? 1 : 0; P.jvy = 0;
+    W.pts.push({ x: P.x, y: g.low ? sup + 0.07 : P.fy - 0.12, z: P.z, sx: Math.cos(g.h), sz: -Math.sin(g.h), t: 0 }); if (W.pts.length > NW) W.pts.shift();
+    if (g.t % 2 === 0) { const s = (Math.random() - 0.5) * 0.9; psSparkle.spawn(P.x + Math.cos(g.h) * s - Math.sin(g.h) * 0.5, P.fy - 0.15, P.z - Math.sin(g.h) * s - Math.cos(g.h) * 0.5, -P.vx * 0.12, 0.7 + Math.random(), -P.vz * 0.12, 0.6); }
+    if (g.low && g.t % 4 === 0) psDust.spawn(P.x - Math.sin(g.h) * 0.6, sup + 0.1, P.z - Math.cos(g.h) * 0.6, -P.vx * 0.1 + (Math.random() - 0.5) * 2, 0.8, -P.vz * 0.1 + (Math.random() - 0.5) * 2, 0.5);
+    if (g.t % 16 === 8) SFX.wnRun(g.v / 14);
+    wnSweep(g); lampsTick(g);
+    /* his other hands are answered from here */
+    if (simTick - PF.atkAt <= FEEL.atkBuf && g.t > 4) { wnEnd('cut'); W.n.cuts++; W.slam = 1; PF.atkAt = -99; P.jvy = 3.2; startAttack(1); W.slam = 0; return; }
+    if (simTick - PF.dodgeAt <= FEEL.dodgeBuf || simTick - GT.at <= 9 || IN.hush) { wnEnd('verb'); P.jvy = 2.2; return 'body'; }
+    if (g.stuck > 3) return wnEnd('wall'); if (W.ch <= 0) return wnEnd('spent'); if (!IN.jumpHeld && g.t > 7) return wnEnd('let'); if (P.st === 'hit') return wnEnd('hit');
+  }
+  {
+    const b0 = tickPlayerBody; tickPlayerBody = function () {
+      if (W.g) { if (!can()) wnEnd('hit'); else { if (wnStep() === 'body') b0(); return; } }
+      if (!IN.jumpHeld) W.need = false;
+      if (GT.s) W.used = false;      /* one wake to a leap; a flight on the Tether earns another */
+      if (simTick - W.at <= 34 && !W.used && IN.jumpHeld && P.air && P.jvy < 2.6 && W.ch > 12 && can() && simTick - W.endAt > 8) { const s = supportYAt(P.x, P.z, P.fy); if (P.fy - s > 0.25) { wnStart(); wnStep(); return; } }
+      b0(); if (!P.air && !W.g) { W.used = false; if (W.ch < maxCh()) W.ch = maxCh(); }
+      if (W.out > 0) { W.out--; if (!P.air || P.st !== 'idle') W.out = 0; }
+    };
+    const tp = tickPlayer; tickPlayer = function () {
+      if (IN.jump && vbHas(5) && P.air && simTick - PF.groundAt > FEEL.coyote + 1 && !riding()) { if (W.ch > 12 && !W.g && !W.used) W.at = simTick; else if (!W.g && simTick - W.dryAt > 30) { W.dryAt = simTick; SFX.huDry && SFX.huDry(); } }
+      tp(); if (W.g && (P.sailing || P.skiffing || P.skPunting || state !== 'play' && state !== 'cine')) { W.g = null; W.endAt = simTick; } if (state === 'play') placeTick(); };
+    W.dryAt = -99;
+    const is = inShadeAt; inShadeAt = function (x, z) { return W.g !== null && Math.abs(x - P.x) < 1.2 && Math.abs(z - P.z) < 1.2 || is(x, z); };
+    const cs = cbStart; cbStart = function (n) { cs(n); if (W.slam) { CB.pow += 1; cbFlash(P.x + Math.sin(P.heading) * 0.9, P.fy + 0.9, P.z + Math.cos(P.heading) * 0.9, 1.3, 0, 0.2); SFX.chime(1.6); } };
+  }
+
+  /* ═══════════════════ WAKE-LAMPS: rows of rings that take the light of one wake ═══════════════════ */
+  const ROWS = [];      // private: positions here are places, not story anchors
+  const torus = (q, R, r, n, m, cf) => { const pt = (i, j) => { const a = i / n * TAU, b = j / m * TAU, w = R + Math.cos(b) * r; return [Math.cos(a) * w, Math.sin(a) * w, Math.sin(b) * r]; }; for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) { const A = pt(i, j), B = pt(i + 1, j), C = pt(i + 1, j + 1), D = pt(i, j + 1), c = cf(i, j); q.p.push(...A, ...B, ...C, ...A, ...C, ...D); for (let k = 0; k < 6; k++) q.c.push(...c); } };
+  const RR = 1.12, RY = 1.30;
+  const ringGeo = dyn(q => { torus(q, RR, 0.055, 30, 6, (i, j) => { const l = 0.62 + 0.38 * Math.sin((j + 0.5) / 6 * TAU + 0.8), k = i % 5 === 0 ? 1.15 : 1; return [0.74 * l * k, 0.84 * l * k, 1.0 * l * k]; });
+    for (const a of [0.5, 1.5708, 2.64]) kgCone(q, [Math.cos(a) * (RR + 0.04), Math.sin(a) * (RR + 0.04), 0], [Math.cos(a), Math.sin(a), 0], 0.06, 0.22, [0.9, 0.95, 1], 4, [1, 1, 1]); });
+  function wnRow(o) {
+    const dx = Math.sin(o.a), dz = Math.cos(o.a); o.h = []; o.k01 = 0; o.slot = null; const md = MD(), st = col(0x8c8a98), st2 = col(0x6a6878), br = col(0x9a7040);
+    for (let i = 0; i < o.n; i++) { const x = o.x + dx * o.gap * i, z = o.z + dz * o.gap * i, gy = groundH(x, z), h = { x, z, y: gy + RY + W.H, gy, lit: 0, k: 0, i };
+      for (const s of [-1, 1]) { const X = x + dz * s * (RR + 0.05), Z = z - dx * s * (RR + 0.05); latheW(md, [[0.24, -0.5], [0.22, 0.10], [0.13, 0.22], [0.10, RY + W.H - 0.1], [0.14, RY + W.H + 0.02], [0, RY + W.H + 0.1]], { seg: 6, x: X, y: groundH(X, Z), z: Z, col: st, cols: [st2, st, br, st, br], segJitter: 0.08 }); }
+      h.m = new THREE.Group(); h.ring = ringGeo.clone(); h.ring.material = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }); h.ring.frustumCulled = false; h.ring.userData.lensOff = true; h.m.add(h.ring);
+      h.glow = cbGlow([0.35, 0.68, 1.25], true); h.glow.material.uniforms.cbSize.value = 2.6; h.m.add(h.glow); h.m.position.set(x, h.y, z); h.m.rotation.y = o.a; h.m.visible = false; scene.add(h.m); o.h.push(h); }
+    o.mesh = mdMesh(md, WORLD_MAT, false); o.mesh.userData.lensOff = true; o.mesh.visible = false; scene.add(o.mesh); o.cx = o.x + dx * o.gap * (o.n - 1) / 2; o.cz = o.z + dz * o.gap * (o.n - 1) / 2; o.ex = o.x + dx * o.gap * (o.n - 1); o.ez = o.z + dz * o.gap * (o.n - 1); o.sx = o.x - dx * 7; o.sz = o.z - dz * 7; ROWS.push(o); return o;
+  }
+  const rowDone = o => vbOpened(o.k), rowAwake = o => vbHas(5) && !rowDone(o) && (!o.awake || o.awake());
+  function lampsTick(g) {
+    for (const o of ROWS) { if (!rowAwake(o) || !near(o.cx, o.cz, 40)) continue;
+      for (const h of o.h) if (h.lit !== g.id && Math.hypot(P.x - h.x, P.z - h.z) < RR + 0.25 && Math.abs(P.fy + 0.9 - h.y) < RR + 0.5) { h.lit = g.id; h.k = 1.6; W.n.lamps++; W.ch = Math.min(maxCh(), W.ch + 8); SFX.wnLamp(o.h.filter(q => q.lit === g.id).length - 1); cbFlash(h.x, h.y, h.z, 2.0, 0, 0.3); burst(psSparkle, h.x, h.y, h.z, 18, 2.4, 1.4, 0.7); rumble({ duration: 60, strong: 0.3, weak: 0.5 }); }
+      if (o.h.every(h => h.lit === g.id)) { vbOpen(o.k); W.n.rows++; o.wonAt = simTick; scoEvent('find'); const e = o.h[o.n - 1]; cbRing(e.x, e.gy, e.z, 5, 0); cbPunch(0.05); P.hitstop = Math.max(P.hitstop, 4); SFX.chime(1.5); for (const h of o.h) { h.k = 2.4; burst(psSparkle, h.x, h.y, h.z, 22, 3, 2, 1.1); } ft2TeachOff(); if (o.win) o.win(); } }
+  }
+
+  W.row = k => { const o = ROWS.find(o => o.k === k); return o ? { sx: o.sx, sz: o.sz, a: o.a, cx: o.cx, cz: o.cz, ex: o.ex, ez: o.ez, n: o.n } : null; };
+  /* 1 — THE QUAY LAMPS (the gate): quest 22. The stars are out for the first time in a year and nobody on the quay has a lamp lit to go and look by. */
+  const pending = W.pending = () => !!SAVE && QUEST.q === 22 && SAVE.sky >= 5 && !SAVE.starsSeen && vbHas(5) && vbOpened('wnAsk') && !vbOpened('wnQuay');
+  const QY = W.quay = wnRow({ k: 'wnQuay', x: -14.1, z: -16.5, a: 1.5708, n: 3, gap: 4.6, show: () => pending() || vbOpened('wnQuay'), awake: pending, win() { showCaption('The quay lamps take the light. Up on the stones, somebody turns to look.', 4200); } });
+  { const np = nmPayoff5; nmPayoff5 = function () { np.apply(this, arguments); if (SAVE && !LEGACY) vbOpen('wnAsk'); };
+    const mr = mlRevealTrigger; mlRevealTrigger = function () { if (pending() || QY.wonAt && simTick - QY.wonAt < 150) return; return mr.apply(this, arguments); };
+    const op = objectivePoint; objectivePoint = function () { if (pending() && SAVE.tbc5Seen) return { x: QY.sx, z: QY.sz }; return op(); }; }
+  /* 2 — the bay row: a heart at the end of it · 3 — the mill row: THE LONG WAKE */
+  wnRow({ k: 'wnTown', x: 16.0, z: -35.1, a: 1.5708, n: 4, gap: 4.0, win() { gainHeart('HEART CONTAINER', 'Four lamps under the clock, lit in one breath.', P.fy + 1); } });
+  wnRow({ k: 'wnMill', x: 617.5, z: 401.2, a: 0.79,   /* moved 25 m off (641.4,391.2): the row stood on lens.gate's mill spot and hid him there */ n: 4, gap: 5, win() { vbOpen('wnLong'); itemToast('THE LONG WAKE', 'The Waning Wake runs half a second longer.'); SFX.itemGet(); itemGetT = 0; } });
+  if (typeof CN_MARKS !== 'undefined') { CN_MARKS.push(['THE QUAY LAMPS', () => pending() || vbOpened('wnQuay') ? [QY.cx, QY.cz] : [1e6, 1e6], 'pool']); for (const o of ROWS) if (o !== QY) CN_MARKS.push(['WAKE-LAMPS', () => vbHas(5) && !rowDone(o) ? [o.cx, o.cz] : [1e6, 1e6], 'pool']); }
+
+  /* ═══════════════════ THE GLASSBACK: the sun has polished its shell to a mirror ═══════════════════ */
+  const GB = W.glass = { list: [], sat: false, slot: null, rings: 0, cured: 0 };
+  GB.list = [[-11.8, -14.4], [-7.2, -18.4]].map(([x, z], i) => { const c = buildScorchCrab(); c.root.scale.setScalar(1.34); cbDressCrab(c, null);
+    const cr = { c, sx: x, sz: z, x, z, hp: 4, st: 'patrol', t: i * 2, ang: 0, dir: [1, 0], dead: true, cured: false, digT: 0, area: 'wnquay', lungeCD: 0, flash: 0, wnG: true }; c.root.visible = false; scene.add(c.root); crabs.push(cr);
+    if (c.cb && c.cb.mesh && c.cb.mesh.material.color) c.cb.mesh.material.color.setRGB(0.75, 1.25, 2.1);
+    cr.halo = cbGlow([0.55, 0.85, 1.3], true); cr.halo.material.uniforms.cbSize.value = 1.5; cr.halo.visible = false; scene.add(cr.halo); return cr; });
+  const gbSit = () => { GB.sat = true; GB.list.forEach((c, i) => { c.dead = false; c.cured = false; c.cureT = 0; c.hp = 4; c.st = 'patrol'; c.t = i * 2; c.x = c.sx; c.z = c.sz; c.flip = 0; c.done = false; }); };
+  { const tc = tickCrab; tickCrab = function (cr) { if (cr.wnG) { if (!GB.sat || !pending() && !cr.cured && !(QY.wonAt && simTick - QY.wonAt < 3600) || cr.done && !cr.cured) { cr.dead = true; return; } } return tc.apply(this, arguments); };
+    const hc = ftHitCrab; ftHitCrab = function (cr) {
+      if (cr.wnG && !cr.flip) { const y = groundH(cr.x, cr.z), dx = P.x - cr.x, dz = P.z - cr.z, d = Math.hypot(dx, dz) || 1, X = cr.x + dx / d * 0.8, Z = cr.z + dz / d * 0.8; GB.rings++; FT.blocks++; ftImpact('clink', X, y + 0.8, Z); cbFlash(X, y + 0.9, Z, 1.0, 0, 0.16); burst(psSparkle, X, y + 0.9, Z, 12, 3, 1.8, 0.5); ftRebound(cr.x, cr.z, 5.5);
+        if (GB.rings >= 2) once('wnRing', 'A glassback. Its shell is a mirror: the blade sees itself and slides off. Nothing opens it from above.', null, 5); return; }
+      return hc.apply(this, arguments); };
+    const rl = respawnLeftBehind; respawnLeftBehind = function () { rl(); for (const c of GB.list) if (c.done || !GB.sat || !pending()) c.dead = true; }; }
+
+  function placeTick() {
+    if (!SAVE) return; if (GB.slot !== SAVE) { GB.slot = SAVE; GB.sat = false; GB.rings = 0; GB.cured = 0; QY.wonAt = 0; W.g = null; W.ch = maxCh(); W.pts.length = 0; for (const c of GB.list) { c.dead = true; c.cured = false; c.done = false; c.c.root.visible = false; } for (const o of ROWS) for (const h of o.h) h.lit = 0; }
+    if (pending() && !GB.sat && near(QY.cx, QY.cz, 80)) gbSit();
+    for (const c of GB.list) if (GB.sat && c.dead && c.cured && !c.done) { c.done = true; GB.cured++; }
+    /* a wake that ended short: the lamps it lit go out */
+    if (!W.g && simTick - W.endAt === 24) for (const o of ROWS) if (!rowDone(o)) for (const h of o.h) h.lit = 0;
+    if (state !== 'play' || BOSS.active) return;
+    if (pending() && near(QY.cx, QY.cz, 20)) { QY.stand = (QY.stand || 0) + DT; if (QY.stand > 1.2) once('wnQuayA', 'The quay lamps. Nobody has lit them in a year: there was no dark to light them against.', null, 6);
+      if (QY.stand > 9) once('wnQuayT', 'Jump, then press ' + keyName() + ' again in the air and hold. The blade lays a wake, and carries you. One wake through all three rings.', () => vbOpened('wnQuay'), 10); }
+    if (simTick % 20 === 0) for (const o of ROWS) if (o !== QY && !rowDone(o) && near(o.cx, o.cz, 9)) { if (!vbHas(5)) once('wnSaw', 'Rings of moonglass on short posts, in a row, as if something were meant to run through them. Nothing here runs that low, or that fast. Not yet.', null, 7); else once('wnRowT', vbOpened('wnUsed') ? 'Wake-lamps. One wake through every ring of the row, and they stay lit.' : 'Wake-lamps. Jump, then press ' + keyName() + ' again in the air and hold: the blade lays a wake and carries you. One wake through every ring.', () => rowDone(o), 9); }
+  }
+  function placeFrame(dtv, now) {
+    const play = !!SAVE && state !== 'title' && !wnEndFilm();   /* not in the end film: its harbour shot has no triangles to spare (ending.gate) */
+    for (const o of ROWS) { const v = play && Math.hypot(o.cx - camera.position.x, o.cz - camera.position.z) < 130 && (!o.show || o.show()); o.mesh.visible = v; const done = play && rowDone(o); o.k01 += ((done ? 1 : 0) - o.k01) * (1 - Math.exp(-dtv * 2));
+      for (const h of o.h) { h.m.visible = v; if (!v) continue; h.k = Math.max(0, h.k - dtv * 1.6); const on = done ? 1 : W.g && h.lit === W.g.id || h.lit && !W.g ? 1 : 0, aw = rowAwake(o) ? 1 : 0; h.on = (h.on || 0) + (on - (h.on || 0)) * (1 - Math.exp(-dtv * 9));
+        const b = 0.42 + 0.50 * aw + 1.0 * h.on + h.k * 0.5 + 0.06 * aw * Math.sin(now / 420 + h.i * 1.3); h.ring.material.color.setRGB(b * lerp(0.62, 0.95, h.on), b * lerp(0.60, 1.0, h.on), b * lerp(0.66, 1.15, h.on)); h.ring.scale.setScalar(1 + h.k * 0.10);
+        h.glow.material.uniforms.cbK.value = (0.06 * aw + 0.42 * h.on + h.k * 0.5) * clamp((h.m.position.distanceTo(camera.position) - 1) / 5, 0.2, 1); } }
+    /* a dormant glassback is out of the scene, not just hidden: the end film shows every crab it finds (ending.gate, 14k triangles) */
+    for (const c of GB.list) { const want = !c.dead && !wnEndFilm(), r = c.c.root; if (want && !r.parent) scene.add(r); else if (!want && r.parent) r.parent.remove(r); }
+    for (const c of GB.list) { const on = !c.dead && c.c.root.visible; c.halo.visible = on && !c.flip; if (!on) continue; const y = groundH(c.x, c.z); if (c.c.cb && c.c.cb.U && c.c.cb.U.cbHeat) { c.c.cb.U.cbHeat.value = 0.02; c.c.cb.U.cbWash.value = Math.max(c.c.cb.U.cbWash.value, c.flip ? 0.15 : 0.6); } c.halo.position.set(c.x + Math.sin(now / 700 + c.sx) * 0.25, y + 1.15, c.z + Math.cos(now / 900) * 0.25); c.halo.material.uniforms.cbK.value = 0.35 + 0.35 * Math.pow(Math.max(0, Math.sin(now / 330 + c.sx)), 6); }
+  }
+
+  /* ───────── frame ───────── */
+  { const aw = animateWick; animateWick = function (dtv, now) {
+      const g = W.g; let F = null; if (g && state === 'play') { hkArmed = Math.max(hkArmed, 1.5); F = { state: 'wnRide', ctx: { t: clamp(g.t / 9, 0, 1), lean: g.lean, wind: 1 } }; }
+      else if (W.out > 0 && state === 'play' && P.air && P.st === 'idle') { hkArmed = Math.max(hkArmed, 1.0); F = { state: 'wnOut', ctx: { t: 1 - W.out / 16, wind: 1 } }; }
+      if (F) { HK.force = F; W.forced = true; } else if (W.forced) { if (!VB.forced && !GT.forced && !HU.forced) HK.force = null; W.forced = false; }
+      aw(dtv, now); }; }
+  { const uc = updateCamera; updateCamera = function (dtv) {
+      const on = state === 'play' && CAM.mode === 'follow' && !FREECAM.on && !!W.g; W.camK += ((on ? 1 : 0) - W.camK) * (1 - Math.exp(-dtv * (on ? 5 : 3)));
+      if (W.camK > 0.01 && state === 'play' && CAM.mode === 'follow') CAM.dist = Math.max(CAM.dist, lerp(CAM.dist, 5.0, W.camK * 0.3));
+      uc(dtv); const want = state === 'play' && CAM.mode === 'follow' && !FREECAM.on ? W.camK * 8 : 0; if (want > 0.1) { W.fov = want; camera.fov = 66 + (GT.fov || 0) + want; camera.updateProjectionMatrix(); } else if (W.fov) { W.fov = 0; camera.fov = 66 + (GT.fov || 0); camera.updateProjectionMatrix(); } }; }
+  function wakeFrame(dtv, now) {
+    const F = W.fx, pts = W.pts, g = W.g, LIFE = 1.25; for (const p of pts) p.t += dtv; while (pts.length && pts[0].t > LIFE) pts.shift();
+    F.wake.visible = pts.length > 1 && state !== 'title'; if (F.wake.visible) { const P3 = F.wake.geometry.attributes.position.array, U = F.wake.geometry.attributes.uv.array, n = pts.length;
+      for (let i = 0; i <= NW; i++) { const p = pts[Math.max(0, n - 1 - i)], a = Math.min(1, p.t / LIFE + (i >= n ? 1 : 0)), w = 0.34 + 1.25 * Math.pow(Math.min(1, p.t / LIFE), 0.7), j = i * 9, k = i * 6;
+        P3[j] = p.x - p.sx * w; P3[j + 1] = p.y; P3[j + 2] = p.z - p.sz * w; P3[j + 3] = p.x; P3[j + 4] = p.y + 0.02; P3[j + 5] = p.z; P3[j + 6] = p.x + p.sx * w; P3[j + 7] = p.y; P3[j + 8] = p.z + p.sz * w; U[k] = a; U[k + 1] = -1; U[k + 2] = a; U[k + 3] = 0; U[k + 4] = a; U[k + 5] = 1; }
+      F.wake.geometry.attributes.position.needsUpdate = true; F.wake.geometry.attributes.uv.needsUpdate = true; }
+    const on = !!g && state === 'play', low = on && W.ch < 22 ? 0.55 + 0.45 * Math.sin(now / 40) : 1; F.foot.visible = F.bow.visible = F.tip.visible = on;
+    if (on) { const h = g.h, y = P.fy - (g.low ? W.H - 0.08 : 0.1); F.foot.position.set(P.x, y + 0.1, P.z); F.foot.material.uniforms.cbK.value = 0.5 * low; F.bow.position.set(P.x + Math.sin(h) * 0.55, y, P.z + Math.cos(h) * 0.55); F.bow.rotation.y = h + Math.PI; F.bow.scale.setScalar(0.95 + 0.08 * Math.sin(now / 70)); F.bow.material.uniforms.wK.value = Math.min(1, g.t / 6) * low;
+      const tip = CB.tip && wick.root.visible ? CB.tip.getWorldPosition(_a) : _a.set(P.x, P.fy, P.z); F.tip.position.copy(tip); F.tip.material.uniforms.cbK.value = 0.9 * low; }
+    const seen = SAVE ? vbSave().seen | 0 : 0, show = vbHas(5) && (VB.dbg != null || seen >= 5) && !!wick.sword && wick.sword.group.visible; F.mark.visible = show; if (show) F.mark.material.uniforms.cbK.value = 0.55 + 0.25 * Math.sin(now / 380) + (VB.grant && VB.grant.n === 5 ? 1.2 : 0);
+  }
+  { const ca = cbAnimate; cbAnimate = function (dtv, now) { ca(dtv, now); if (SIM_FREEZE) dtv = 0; if (!W.fx) { if (CB.flashes && wick && wick.hk) wnFx(); else return; } wakeFrame(dtv, now); placeFrame(dtv, now); }; }
+  window.__worldStateHooks.push(() => { W.g = null; W.pts.length = 0; W.out = 0; });
+  window.__telemetryHooks.push(T => { if (T.verbs) T.verbs.wake = Object.assign(W.T, W.n, { has: vbHas(5), on: !!W.g, t: W.g ? W.g.t : 0, v: W.g ? +W.g.v.toFixed(1) : 0, ch: W.ch, why: W.why || '', boost: W.g ? W.g.boost : '', pending: pending() ? 1 : 0, glass: GB.list.filter(c => !c.dead).length, glassCured: GB.cured, lampRows: ROWS.map(o => o.k + ':' + (rowDone(o) ? 'lit' : o.h.filter(h => h.lit).length)).join(' ') }); });
+}
 </script>
 <script>
 /* ═══════════════════ p7 — flow, HUD, telemetry, main loop ═══════════════════ */
