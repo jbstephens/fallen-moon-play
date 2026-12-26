@@ -6182,7 +6182,10 @@ function updateCamera(dtv) {
   CAM.pitch = clamp(CAM.pitch, PITCH_MIN, PITCH_MAX);
   // gentle drift behind the walk — hands-off for 3 s AND walking, never idle
   const moving = Math.hypot(P.vx, P.vz) > 0.4 && state === 'play' && P.st === 'walk';
-  if (CAM.stickAge > 3 && moving) {
+  // r5: not with an enemy about, nor for a moment after; and not while he runs at the lens (the stick turns with it: that drift never
+  // settles, it bends a run away into a circle)
+  if (!LEGACY && moving && frNear()) CAM.stickAge = Math.min(CAM.stickAge, 2);
+  if (CAM.stickAge > 3 && moving && (LEGACY || Math.sin(CAM.yaw) * P.vx + Math.cos(CAM.yaw) * P.vz < 0.4 * Math.hypot(P.vx, P.vz))) {
     CAM.yaw = angLerp(CAM.yaw, Math.atan2(P.vx, P.vz) + Math.PI, Math.min(1, dtv * 0.8));
   }
   const py = P.fy + PF.stepOff;   // stairs are a slope to the eye
@@ -6304,7 +6307,7 @@ function hurtPlayer(n, fromX, fromZ, srcRoot) {
   FT.fightAt = simTick;
   P.hitT = 0.34; P.st = 'hit';
   const dx = P.x - fromX, dz = P.z - fromZ, d = Math.hypot(dx, dz) || 1;
-  P.vx = dx / d * 7.5; P.vz = dz / d * 7.5;
+  if (!frStumble()) { P.vx = dx / d * 7.5; P.vz = dz / d * 7.5; }      // r5: a sprint is not stopped
   CAM.shake = 0.22;
   SFX.hurt();
   rumble({ duration: 200, strong: 0.8, weak: 0.5 });
@@ -6456,6 +6459,28 @@ function feelMove() {
   moveWithCollision(x0 + P.vx * DT, z0 + P.vz * DT);
   const ax = (P.x - x0) / DT, az = (P.z - z0) / DT, av = Math.hypot(ax, az);
   if (av < v0 * 0.98) { P.vx = ax; P.vz = az; }
+}
+/* CAUGHT ON A POST OR A JAMB (cycle 27): the stick held at something small and round, or at the corner of a doorway, used to stop him dead.
+   If he has made no headway, and a step to one side opens the way he is pushing, he takes that step. A flat wall offers no such step, so it
+   still stops him, and so does a ledge. Only on his feet, only while he pushes. */
+const FRS = { side: 0, t: 0, n: 0, held: 0, x: 0, z: 0, c: 0, off: 0 };
+function frSlip(x0, z0, ux, uz, sp, want) {      // want: the way he should have made this tick, m/s along the push
+  if (FRS.t > 0) FRS.t--; else FRS.side = 0;
+  if (P.air || sp < 1 || want < 0.3 || (P.x - x0) * ux + (P.z - z0) * uz > want * DT * 0.3) { FRS.held = 0; return; }
+  if (FRS.off > 0) { FRS.off--; FRS.side = 0; return; }
+  if (++FRS.held < 5 && !FRS.side) { FRS.c = 0; FRS.x = P.x; FRS.z = P.z; return; }
+  if (++FRS.c >= 14) { if (Math.hypot(P.x - FRS.x, P.z - FRS.z) < 0.25) FRS.off = 45; FRS.c = 0; FRS.x = P.x; FRS.z = P.z; }      // stepping aside gains nothing here: stand still, do not tremble
+  const open = (a, f) => {
+    const x = P.x + uz * a + ux * f, z = P.z - ux * a + uz * f; if (worldSolidAt(x, z)) return false;
+    const c = collide(x, z, 0.42, P.fy); if (Math.hypot(c[0] - x, c[1] - z) > 0.05) return false;
+    return Math.abs(supportYAt(x, z, P.fy) - P.fy) < 0.7;
+  };
+  let s = 0;      // asked afresh every tick, so he never slides on along a wall; the side he chose stands while it is still a way
+  for (const k of FRS.side ? [FRS.side] : [0]) for (const w of [0.2, 0.45, 0.8, 1.15, 1.5]) { for (const q of k ? [k] : [1, -1]) if (!s && open(w * q, 0) && open(w * q, 0.7) && open(w * q, 1.3)) s = q; if (s) break; }
+  if (!s) { FRS.side = 0; return; }
+  const v = Math.min(sp, 4.2), x1 = P.x, z1 = P.z; moveWithCollision(x1 + (uz * s * 0.95 - ux * 0.1) * v * DT, z1 + (-ux * s * 0.95 - uz * 0.1) * v * DT);
+  if (Math.hypot(P.x - x1, P.z - z1) < v * DT * 0.3) { FRS.side = -s; FRS.t = 20; return; }      // no: the other side, next
+  FRS.side = s; FRS.t = 20; FRS.n++; P.vx = uz * s * v * 0.6; P.vz = -ux * s * v * 0.6;
 }
 /* ── player sim tick (runs in state 'play') ── */
 function tickPlayer() {
@@ -6620,7 +6645,8 @@ function tickPlayerBody() {
   if (!LEGACY) {
     const has = mag > 0.05, sp = P.speed * (P.sprint ? 1.6 : 1) * Math.min(1, mag * 1.15);
     feelSteer(has ? _mv[0] / mag * sp : 0, has ? _mv[1] / mag * sp : 0, has);
-    feelMove();
+    const x0 = P.x, z0 = P.z, want = has ? (P.vx * _mv[0] + P.vz * _mv[1]) / mag : 0; feelMove();
+    if (has) frSlip(x0, z0, _mv[0] / mag, _mv[1] / mag, sp, want); else FRS.held = 0;
     const v = Math.hypot(P.vx, P.vz);
     if (has) P.heading = angLerp(P.heading, Math.atan2(_mv[0], _mv[1]), P.air ? 0.16 : PF.skidT > 0.08 ? 0.12 : 0.26);
     if (!has && !P.air && v < 0.35) { P.vx = 0; P.vz = 0; }
@@ -10539,6 +10565,16 @@ const HORNETS = [];
     }
   }
 })();
+/* cycle 27 (r56, the road): boars in pairs ON the dry bed, staggered along it so one flying cut can pass through both and
+   a sprint-jump clears them. High tier only: the inherited pocket census counts the legacy herd. */
+const ROAD_BOARS = [];
+if (!LEGACY) for (const s of [535, 1135, 1735, 2040]) for (const [ds, off] of [[0, 2.6], [6, -2.2]]) {
+  let i = 0; while (i < RIVER_CUM.length - 2 && RIVER_CUM[i + 1] < s + ds) i++;
+  const a = RIVER[i], q = RIVER[i + 1], l = RIVER_CUM[i + 1] - RIVER_CUM[i], t = (s + ds - RIVER_CUM[i]) / l, dx = (q[0] - a[0]) / l, dz = (q[1] - a[1]) / l;
+  const x = a[0] + (q[0] - a[0]) * t - dz * off, z = a[1] + (q[1] - a[1]) * t + dx * off;
+  const b = { c: buildCinderBoar(), sx: x, sz: z, x, z, hp: 3, st: 'graze', t: Math.random() * 3, ang: Math.random() * TAU, dir: [0, 1], dead: false, cured: false, flash: 0, cd: 0, area: areaOfForest(x), road: 1 };
+  b.c.root.position.set(x, groundH(x, z), z); scene.add(b.c.root); BOARS.push(b); ROAD_BOARS.push(b);
+}
 /* the pass on-ramp: familiar bay creatures range the saddle */
 for (const s of [{ x: 152, z: 34 }, { x: 216, z: 50 }]) {
   const cr = {
@@ -22301,6 +22337,10 @@ function stairMouthPlugAt(x, z) {
   /* the plug fills the mouth's whole carved disc — a plug even a hand's
      breadth smaller leaves a ring of air that belongs to the stair while
      the crack is still shut, and a player brushing it flips worlds */
+  /* cycle 27 (owner: "something blocking me … on the way down and on the way up"): that disc stands 2 m off the centre line of the
+     Hollow's own first corridor and is 4.2 m wide, so it walled the way to the Wyrm shut but for a hand's breadth. The corridor's air is
+     the corridor's; stairModeAt below keeps the two worlds apart instead. */
+  if (!LEGACY && hollowOpenCore(x, z)) return false;
   return Math.hypot(x - S_NODE.mouth.x, z - S_NODE.mouth.z) < S_NODE.mouth.r + 0.6;
 }
 
@@ -22327,6 +22367,10 @@ function stairModeAt(x, z, y) {
   if (!stairOpenCore(x, z)) return false;
   if (y === undefined || y === null || !isFinite(y)) return false;
   const f = stairHMesh(x, z);
+  /* while the crack is shut nobody standing in the Hollow is on the stair: the first flight's footprint lies along the corridor, and it
+     used to lift him onto a floor he could not see (cycle 27) */
+  // open, whoever stands plainly nearer the corridor's floor than the flight's is in the corridor
+  if (!LEGACY && hollowOpenCore(x, z) && Math.abs(y - _preCrownGroundH(x, z)) < Math.abs(y - f) + (stairInOpen ? -0.5 : 3)) return false;
   return y > f - 6 && y < f + 14;
 }
 
@@ -27724,7 +27768,7 @@ function overFord(x, z) {
 const _crownMoveWC = moveWithCollision;
 moveWithCollision = function (nx, nz) {
   if (!P.skiffing && riverWet() && !overFord(P.x, P.z) && riverDepthAt(P.x, P.z) <= 0.62) {
-    const deep = (x, z) => riverDepthAt(x, z) > 0.62 && !overFord(x, z);
+    const deep = (x, z) => riverDepthAt(x, z) > 0.62 && !overFord(x, z) && (LEGACY || !inHollowAt(x, z));      // the cave runs under the river, not through it (cycle 27)
     if (deep(nx, nz)) {
       if (!deep(nx, P.z)) nz = P.z;
       else if (!deep(P.x, nz)) nx = P.x;
@@ -43153,9 +43197,9 @@ function ftRebound(x, z, push) {
 }
 /* where he will be in t seconds, at his present speed */
 function ftLead(t) { return [P.x + P.vx * t, P.z + P.vz * t]; }
-/* a creature has just missed him and lies open: if his hands are off the camera,
-   it turns to show him (lockCamera, r5) */
-function ftWatch(o) { if (Math.hypot(o.x - P.x, o.z - P.z) < 6) { FT.watch = o; FT.watchT = 1.1; } }
+/* THE LENS IS HIS (cycle 27, owner's order). This used to turn the camera to a creature that had just missed him; the stick is
+   camera-relative, so running away became running back. Nothing turns it now but his hand or LOCK. Callers (p6b, r10, r30) are inert. */
+function ftWatch() {}
 /* turning has a top speed, so a body can be got behind */
 function ftTurn(o, x, z, rate) {
   const d = angLerp(0, Math.atan2(x - o.x, z - o.z) - o.ang, 1);
@@ -43297,9 +43341,9 @@ window.__telemetryHooks.push(T => {
 /* ═══════════════════ r5 — LOCK-ON, and the touch buttons it shares ═══════════════════
    L1 / E / wheel-click holds the camera on the nearest threat; a flick of the
    right stick (or mouse) changes target; again to let go. Swings aim at the
-   target. It never moves Wick. High tier only; vehicles and arena cameras own
+   target. It never moves Wick, never takes hold by itself, and a sprint away drops it. High tier only; vehicles and arena cameras own
    themselves (they wrap updateCamera and never reach lockCamera). */
-const LOCK = { t: null, max: 15, flick: 0, mx: 0, mark: null, n: 0 };
+const LOCK = { t: null, away: 0, max: 15, flick: 0, mx: 0, mark: null, n: 0 };
 const LOCK_LISTS = [crabs, wisps, BOARS, HORNETS, FGULLS, FAWNS, SK_WISPS, OB_SPRITES, OB_HORNETS];
 const LOCK_BOSSES = [BOSS, WYRM, TORT, STAG];
 function lockAlive(o) {
@@ -43327,7 +43371,7 @@ function lockFind(side) {
 }
 function lockSet(o) {
   if (o && o !== LOCK.t) { LOCK.n++; SFX.click(); }
-  LOCK.t = o; LOCK.flick = 1; LOCK.mx = 0;
+  LOCK.t = o; LOCK.away = 0; LOCK.flick = 1; LOCK.mx = 0;
 }
 /* sim side: the toggle, and what lets go */
 function lockTick() {
@@ -43335,22 +43379,34 @@ function lockTick() {
   if (IN.lock) lockSet(LOCK.t ? null : lockFind(0));
   if (!LOCK.t) return;
   if (P.sailing || P.skiffing || P.punting) { LOCK.t = null; return; }
-  if (!lockAlive(LOCK.t)) { const o = LOCK.t; LOCK.t = null; const n = lockFind(0); if (n && n !== o && lockDist(n) < 9) lockSet(n); }
+  if (!lockAlive(LOCK.t) || frAway()) LOCK.t = null;       // one press, one target: it never passes itself on
   else if (lockDist(LOCK.t) > (LOCK_BOSSES.includes(LOCK.t) ? 26 : LOCK.max)) LOCK.t = null;
 }
+/* RUNNING AWAY ALWAYS WORKS (cycle 27). Sprint, held a moment and not toward the target, is the way out of a lock.
+   Round a guardian he may sprint sideways and keep it. */
+function frAway() {
+  const m = IN.sprintHeld ? moveVec() : 0, d = lockDist(LOCK.t) || 1;
+  const c = m > 0.3 ? (_mv[0] * (LOCK.t.x - P.x) + _mv[1] * (LOCK.t.z - P.z)) / (m * d) : 1;
+  LOCK.away = c < (LOCK_BOSSES.includes(LOCK.t) ? -0.2 : 0.5) ? LOCK.away + (c < -0.2 ? 2 : 1) : 0;
+  return LOCK.away > 16;                                  // 9 ticks away, 17 sideways
+}
+/* a guardian is up: his arena may hold and shove */
+function frArena() { return LOCK_BOSSES.some(o => o.active && !o.defeated) || (MOTH.active && !MOTH.defeated) || (HOUND.active && !HOUND.defeated); }
+/* a field creature hits him mid-sprint: a short stumble along his own way, never a stop. True = handled (p5 hurtPlayer) */
+function frStumble() {
+  if (LEGACY || !IN.sprintHeld || P.st === 'atk' || P.air || frArena()) return false;
+  const m = moveVec(); if (m < 0.3) return false;
+  P.hitT = 0.15; P.vx = _mv[0] / m * 6.4; P.vz = _mv[1] / m * 6.4; CB.hurtF = true;
+  return true;
+}
+/* something alive and hostile close by: the lens does not even drift behind the walk */
+function frNear() { let n = false; cbFoes(o => { if (!n && lockDist(o) < 10) n = true; }); return n; }
 /* camera side, called where the orbit has just been read: the target's bearing
    owns yaw; pitch stays the player's, eased to a fighting height */
 function lockCamera(dtv, yaw0) {
   const t = LOCK.t;
   if (state !== 'play') return;
-  if (!t) {
-    if (!(FT.watchT > 0)) return;
-    FT.watchT -= dtv;
-    const o = FT.watch;
-    if (CAM.stickAge < 0.3 || o.dead || o.cured) { if (CAM.stickAge < 0.3) FT.watchT = 0; return; }   // the player's hand wins
-    CAM.yaw = angLerp(CAM.yaw, Math.atan2(o.x - P.x, o.z - P.z) + Math.PI, (1 - Math.exp(-dtv * 6)) * clamp((lockDist(o) - 0.5) / 1.2, 0, 1));
-    return;
-  }
+  if (!t) return;                                         // no lock, no pull: see frAway below
   const sx = clamp(IN.cx, -1, 1);
   LOCK.mx = LOCK.mx * Math.exp(-dtv * 6) + angLerp(0, CAM.yaw - yaw0, 1) * (Math.abs(sx) > 0.05 ? 0 : 1);
   if (Math.abs(sx) < 0.35) LOCK.flick = Math.max(0, LOCK.flick - dtv * 5);
@@ -47122,17 +47178,10 @@ function cbTick() {
   if (CB.slow > 0) { CB.slow--; P.hitstop = Math.max(P.hitstop, 1); }
   let near = 99; for (const c of crabs) if (!c.dead && c.st !== 'patrol') near = Math.min(near, lockDist(c)); for (const w of wisps) if (!w.dead) near = Math.min(near, lockDist(w) + 1);
   CB.near = near; CB.ready += ((near < 7.5 || LOCK.t ? 1 : 0) - CB.ready) * 0.08; if (near < 7 && P.sword) { hkArmed = Math.max(hkArmed, 1.2); if (!P.drawn) { P.drawn = true; SFX.draw(); } }      // the blade is out before it is needed
-  cbWatchFight(); cbTickMotes();
+  cbTickMotes();
 }
 /* 1 straight ahead of the camera past him … -1 between him and the lens */
 function cbFront(o) { const d = lockDist(o) || 1; return -((o.x - P.x) * Math.sin(CAM.yaw) + (o.z - P.z) * Math.cos(CAM.yaw)) / d; }
-/* hands off the camera: if everything dangerous is behind him, turn to the nearest of it */
-function cbWatchFight() {
-  if (LOCK.t || CAM.stickAge < 0.45 || CB.near > 7) return; let b = null, q = 7, front = false;
-  const see = (o, hot) => { const d = lockDist(o) - (hot ? 3 : 0); if (d > 7) return; if (cbFront(o) > 0.25) front = front || hot || d < 4.5; if (d < q) { q = d; b = o; } };
-  for (const c of crabs) if (!c.dead && c.st !== 'patrol') see(c, c.st === 'tele' || c.st === 'lunge'); for (const w of wisps) if (!w.dead) see(w, w.st === 'tele' || w.st === 'dive');
-  if (b && !front && cbFront(b) < 0.45) { FT.watch = b; FT.watchT = Math.max(FT.watchT || 0, 0.25); }
-}
 /* ── motes: a small sun, thrown; it leads him a little, and it can be sent home ── */
 function cbThrowMote(w) {
   const m = CB.motes.find(q => !q.live); if (!m) return; const [lx, lz] = ftLead(diffNow().lead * 0.8), x = w.x, y = w.y + 0.75, z = w.z, dx = lx - x, dy = P.fy + 0.95 - y, dz = lz - z, l = Math.hypot(dx, dy, dz) || 1, v = 7.6;
@@ -52299,6 +52348,7 @@ function wy2Tick() {
     FAIR.fresh.wyrm = 2; const x = 2032.9, z = 1292.9; if (!worldSolidAt(x, z)) { P.x = x; P.z = z; P.fy = groundH(x, z); P.vx = P.vz = 0; P.area = areaAt(x, z); P.heading = Math.atan2(H3.x - x, H3.z - z); CAM.yaw = P.heading + Math.PI; CAM.pitch = 0.2; CAM.ready = false; } }
   const dC = Math.hypot(P.x - H3.x, P.z - H3.z);
   if (!W.active) {
+    fairReturn('wyrm', H3.x, groundH(H3.x, H3.z) + 1.2, H3.z, 'He');
     if (dC < H3.r - 1) {
       W.active = true; if (W.phase === 0) W.phase = 1; W.hp = wyrmPhaseHp(W.phase); if (FAIR.on && WY2.fph === W.phase && WY2.fhp > 0) W.hp = Math.min(W.hp, WY2.fhp);      /* r52: a faint, or a step outside the open basin, does not throw the work away */
       wy2Go('wakeup'); W.missStreak = 0; WY2.step = 0; WY2.combo = 0; WY2.gap = 1.2; WY2.wary = 0; WY2.landed = false;
@@ -53062,6 +53112,13 @@ function lensPivot(ax, ay, az) {
   const d = Math.hypot(x - ax, z - az), m = Math.min(d, 0.6); if (d < 0.01) { lensP[0] = lensP[1] = 0; return; }
   const ux = (x - ax) / d, uz = (z - az) / d; LENS.face = -1; const h = lensRay(ax, ay, az, ux, 0, uz, m + 0.1), k = h < m + 0.1 && LENS.face > 0 ? Math.max(0, h - 0.3) : m; lensP[0] = ux * k; lensP[1] = uz * k;       // never through a wall to get there
 }
+/* is he behind the back of a rock from here? His head and both shoulders, by the winding: a cave wall is a sheet with free edges, and one line
+   to his chest can slip past an edge by a finger's breadth while the rest of him is hidden */
+function lensRock(ax, ay, az, x, y, z) {
+  const h = Math.hypot(ax - x, az - z) || 1, rx = (az - z) / h * 0.12, rz = (x - ax) / h * 0.12;
+  for (let i = -1; i < 2; i++) { const dx = ax + rx * i - x, dy = ay + (i ? 0 : 0.35) - y, dz = az + rz * i - z, l = Math.hypot(dx, dy, dz) || 1; if (lensRay(x, y, z, dx / l, dy / l, dz / l, l - 0.05) < l - 0.051 && LENS.back) return true; }
+  return false;
+}
 /* the glide: the lens never moves more than `step` metres about him in a frame. Of the poses it can reach it takes the one nearest the
    pose it wants that sees him; failing that one in open air (the x-ray shows him meanwhile); only a lens left inside a solid is cut free */
 const lensG = [0, 0, 0];
@@ -53073,7 +53130,8 @@ function lensGlide(ax, ay, az, y, p, d, step) {
     let s = Math.abs(angLerp(0, y - yy, 1)) * 1.2 + Math.abs(p - pp) * 0.8 + Math.abs(d - r) * 0.5 + (r < 0.9 ? (0.9 - r) * 3 : 0); if (s >= best) return;
     if (groundH(x, z) + 0.28 > h || lensTouch(x, h, z, 0.2)) return;
     LENS.face = 1; const q = lensRay(x, h, z, -c[0] / r, -c[1] / r, -c[2] / r, r - 0.05); if (q < r - 0.051) { if (LENS.back) return; s += 4;      // by the winding, not .face: a double-sided cave wall seen from its back is still the rock
-      } if (s < best) { best = s; G[0] = yy; G[1] = pp; G[2] = r; } };
+      } else if (lensRock(ax, ay, az, x, h, z)) return;
+    if (s < best) { best = s; G[0] = yy; G[1] = pp; G[2] = r; } };
   for (const r of [0, -0.22, -0.42, 0.22, 0.42]) for (const t of [1, 0.7, 0.4, 0.2, 0.1, 0.05, 0]) { const rr = L.sd + r, ky = clamp(dy * t, -step / Math.max(0.5, rr), step / Math.max(0.5, rr)); T(L.sy + ky, L.sp + dp * t, rr); T(L.sy + ky, L.sp, rr); }
   { const n = far(a, b), k = step / n; for (const t of [k, k * 0.5]) T(L.sy + dy * t, L.sp + dp * t, L.sd + dd * t); }
   for (const u of [0.12, -0.12]) for (const r of [0, -0.3]) T(L.sy, L.sp + u, L.sd + r);
@@ -53281,7 +53339,7 @@ function opCrabTick(cr, base) {
     return;
   }
   if (OP.ph === 'rise') {      // 0-0.9 the mound swells · 0.9 it breaks · 0.9-1.5 the crab comes out in a hop · 1.5-2.5 claws wide: the threat
-    const g = groundH(cr.x, cr.z), steer = CAM.stickAge < 1.2; cr.ang = angLerp(cr.ang, Math.atan2(P.x - cr.x, P.z - cr.z), 0.12);
+    const g = groundH(cr.x, cr.z), steer = CAM.stickAge < 1.2 || moveVec() > 0.1; cr.ang = angLerp(cr.ang, Math.atan2(P.x - cr.x, P.z - cr.z), 0.12);
     if (t < 0.9) { cr.st = 'opRise'; if ((simTick % 3) === 0) { const a = Math.random() * TAU; psDust.spawn(cr.x + Math.cos(a) * 1.2, g + 0.1, cr.z + Math.sin(a) * 1.2, Math.cos(a) * 0.8, 0.8 + Math.random(), Math.sin(a) * 0.8, 0.6); } if ((simTick % 14) === 0) { SFX.scuff(); rumble({ duration: 120, strong: 0.25, weak: 0.5 }); } }
     else if (!OP.broke) { OP.broke = true; burst(psDust, cr.x, g + 0.3, cr.z, 30, 3.6, 3.4, 0.9); cbRing(cr.x, g, cr.z, 2.6, 1); SFX.thump(true); SFX.crack(); CAM.shake = Math.max(CAM.shake, 0.3); rumble({ duration: 300, strong: 0.8, weak: 0.6 }); cbSlow(14); }
     else if (t < 1.5) cr.st = 'opRise';
@@ -57957,6 +58015,7 @@ function mthTick() {
   if (!M.active && FAIR.on && FAIR.fresh.moth === 1 && state === 'play') { FAIR.fresh.moth = 2; P.heading = Math.atan2(C.x - P.x, C.z - P.z); CAM.yaw = P.heading + Math.PI; CAM.pitch = 0.2; CAM.ready = false; }      /* r52: a faint wakes him at the door LOOKING into the lamp room */
   if (M.active && FAIR.on && state === 'play' && inR && pd > ML_R - 1.2 && pd < ML_R + 4) { const k = (ML_R - 1.2) / pd; P.x = C.x + (P.x - C.x) * k; P.z = C.z + (P.z - C.z) * k; if (simTick - (H.heldAt || -999) > 300) fairSay('The lamp room holds you — no way out while it is awake.', 2.2); H.heldAt = simTick; }      /* r52: a stranger drifted out and it went back to sleep */
   if (!M.active) {
+    fairReturn('moth', C.x, y0 + 1.2, C.z, 'It');
     const p = mthPerch(); M.st = 'sleep'; M.x = p.x; M.y = p.y; M.z = p.z; M.ang = Math.PI; if (H.rings[0].on || H.mark.on || H.wave.on || H.clots[0].t >= 0) mthClear(); for (const S of H.sh) if (S.open) mthShut(S, 0);
     if (inR && pd < 7.6 && state === 'play') { M.active = true; if (M.phase === 0) M.phase = 1; if (H.keep > 0 && H.keep <= mlMothPhaseHp(M.phase)) { M.hp = H.keep; while (M.phase < 3 && M.hp <= mlMothPhaseHp(M.phase + 1)) M.phase++; } else M.hp = mlMothPhaseHp(M.phase); mthGo('wake'); H.seq = 0; SFX.mothCry(); SFX.mothWing(); CAM.shake = 0.3; rumble({ duration: 420, strong: 0.6, weak: 0.7 }); mlRefreshBar(false); if (SAVE && SAVE.q >= 23 && SAVE.q < 25) setQuest(25); }
     return;
@@ -58603,7 +58662,7 @@ function hfTick() {
   if (H.defeated) return;
   if (!H.active && FAIR.on && FAIR.fresh.hound === 1 && state === 'play') { FAIR.fresh.hound = 2; P.heading = Math.atan2(OB_KILN.x - P.x, OB_KILN.z - P.z); CAM.yaw = P.heading + Math.PI; CAM.pitch = 0.2; CAM.ready = false; }      /* r52: a faint wakes him at the kiln mouth LOOKING in */
   if (H.active && FAIR.on && state === 'play') { const pd = Math.hypot(P.x - OB_KILN.x, P.z - OB_KILN.z), m = OB_KILN.r - 0.8; if (pd > m && pd < OB_KILN.r + 6) { P.x = OB_KILN.x + (P.x - OB_KILN.x) / pd * m; P.z = OB_KILN.z + (P.z - OB_KILN.z) / pd * m; if (simTick - (F.heldAt || -999) > 300) fairSay('The kiln holds you — no way out while she is awake.', 2.2); F.heldAt = simTick; } }      /* r52: a stranger drifted out of the bowl and she went back to sleep */
-  const inK = obInKiln(P.x, P.z);
+  const inK = obInKiln(P.x, P.z); if (!H.active) fairReturn('hound', H.x, (H.y || 0) + 1.2, H.z, 'She');
   for (const p of F.pools) p.k = clamp(p.k + ((H.active && H.phase >= 2 ? 1 : 0.22) - p.k) * DT * 1.5, 0, 1);
   if (!H.active) {
     F.heat = 0; if (F.rings[0].on || F.marks[0].t >= 0) hfClear();
@@ -63686,6 +63745,11 @@ function fairBoss(id, x, y, z, active) {
 }
 function fairHit(id) { if (!FAIR.on) return; FAIR.hitAt[id] = simTick; FAIR.fresh[id] = 0; bossBarEl.classList.add('fairHit'); clearTimeout(FAIR.barT); FAIR.barT = setTimeout(() => bossBarEl.classList.remove('fairHit'), 260); }
 function fairIdle(id) { return (simTick - Math.max(FAIR.hitAt[id] || -1e9, FAIR.wokeAt[id] || -1e9)) / 60; }
+/* B-79: after a faint, until the fight wakes again: a light stands where the guardian sleeps, and a line says the work is kept. Called each tick while it is asleep. */
+function fairReturn(id, x, y, z, who) {
+  if (!FAIR.on || FAIR.fresh[id] !== 2 || state !== 'play' || Math.hypot(P.x - x, P.z - z) > 60) return;
+  fairMark(x, y, z, 1, 'go'); fairSay(who + ' sleeps again, and the cuts you made are kept. Go back in.', 0.5);
+}
 function fairFaints(id) { return FAIR.faints[id] || 0; }
 function fairMercy(id) { const n = FAIR.faints[id] || 0; return n >= 4 ? 2 : n >= 2 ? 1 : 0; }
 function fairCoach(id) { return !!FAIR.fresh[id] || fairIdle(id) > 15; }
@@ -63733,7 +63797,7 @@ if (FAIR.on) {
     /* the weak point */
     const mk = F.mk && now - F.mk.at < 110 && live ? F.mk : null; if (F.g && !mk) F.g.visible = false;
     if (mk) { const s = proj(mk.x, mk.y + 2.6, mk.z), g = proj(mk.x, mk.y, mk.z); T.mark = { sx: g.sx, sy: g.sy, k: +mk.k.toFixed(2), vis: g.vis, back: g.back };
-      F.tagEl.firstChild.textContent = fairName(mk.verb).replace(/<[^>]+>/g, '') || 'STRIKE'; F.tagEl.style.transform = `translate(${clamp(s.sx, 70, innerWidth - 70)}px,${clamp(s.sy, 150, innerHeight - 40)}px)`; F.tagEl.classList.toggle('on', !s.back); }
+      F.tagEl.firstChild.textContent = fairName(mk.verb).replace(/<[^>]+>/g, '') || 'STRIKE'; F.tagEl.style.transform = `translate(${clamp(s.sx, 70, innerWidth - 70)}px,${clamp(s.sy, 150, innerHeight - 40)}px)`; F.tagEl.classList.toggle('on', !s.back && mk.verb !== 'go'); }      /* 'go': the light only; the line above says the words, and the tag sat under it */
     else { T.mark = null; if (F.tagEl) F.tagEl.classList.remove('on'); }
     /* where he is, where Wick is: what the eye has */
     const bs = F.bs && now - F.bs.at < 400 ? F.bs : null; T.boss = bs ? proj(bs.x, bs.y, bs.z) : null; T.wick = proj(P.x, P.fy + 0.9, P.z);
@@ -63947,6 +64011,7 @@ const SWY_SAY = {
   bar: ['The bar is breaking. She wants a better keel for that. The swell turns her home.', 'Not over the bar, not with one mast. She comes round.'],
   gap: ['A gale in the gap. She wants a better keel for the open sea.', 'The gap throws her back. One mast is not enough, yet.'],
   mouth: ['Only surf on the bar, this way. The way to sea is west, through the gap.', 'The bar again. West is the way out.'],
+  back: ['The race has her by the stern. It throws her clear, back toward home.', 'Astern into the race again. It throws her clear.'],
   ford: ['Her beam is too broad for the white water. The river turns her down.', 'White water. The river turns her down again.'],
 };
 (function () {
@@ -63973,6 +64038,7 @@ const SWY_SAY = {
       U = SWY.turn = { a, side, t: 0, v: Math.max(BOAT.spd, 4), rate: 0, id, late: 0 }; SWY.turns++; say(id); SWY.hintT = Math.max(SWY.hintT, 9);
       rumble({ duration: 420, strong: 0.16, weak: 0.4 }, 'race');
     }
+    if (!U && SW.hull.back && d0 < -1 && id !== 'ford') { U = SWY.turn = { a: Math.atan2(nx, nz), side: Math.sign(wrapA(Math.atan2(nx, nz) - BOAT.ang)) || 1, t: 0, v: 0, rate: 0, id: 'back', late: 0, back: true }; SWY.turns++; say('back'); }      /* B-78: backed over the line, she is thrown clear and under way, not pinned */
     const a0 = BOAT.ang, r0 = SEA_EDGE.r, o0 = OUTER.r; SEA_EDGE.r = OUTER.r = 1e7;
     if (U) {      // the race has the helm: the old physics sails her, on a stick that points home
       const mx = IN.mx, my = IN.my, sh = IN.sprintHeld; let e = wrapA(U.a - a0); if (Math.abs(e) > 2.2) e = Math.abs(e) * U.side;
@@ -63981,11 +64047,12 @@ const SWY_SAY = {
       if (!P.sailing) { SWY.turn = null; return; }
       U.t += DT; const own = wrapA(BOAT.ang - a0) / DT, want = clamp(e * 1.3, -1, 1) * (id === 'ford' || first() ? 1.0 : 0.80), tot = Math.sign(want) * Math.max(Math.abs(want), Math.sign(want) === Math.sign(own) ? Math.min(Math.abs(own), 1.1) : 0);
       U.rate += (tot - U.rate) * Math.min(1, DT * 2.2); BOAT.ang = a0 + U.rate * DT; SWL.boat.yawRate += (U.rate - SWL.boat.yawRate) * 0.2;
+      if (U.back) U.v = Math.min(9, U.t * 5);
       const cap = id === 'ford' ? 4.5 : 99; BOAT.spd = Math.min(cap, Math.max(BOAT.spd, Math.min(U.v, SWY.full() * 0.72)));
       const push = (1.6 + 3.2 * clamp(-d0 / 26, 0, 1.6)) * (id === 'ford' ? 0.5 : 1), px = BOAT.x + nx * push * DT, pz = BOAT.z + nz * push * DT; if (SW.free(px, pz)) { BOAT.x = px; BOAT.z = pz; P.x = px; P.z = pz; }      // the current under her
       P.heading = BOAT.ang; CAM.yaw += wrapA(BOAT.ang - a0); if (SAVE) { SAVE.boatX = BOAT.x; SAVE.boatZ = BOAT.z; SAVE.boatAng = BOAT.ang; }
-      if ((Math.abs(wrapA(U.a - BOAT.ang)) < 0.12 && d0 > -8) || U.t > 9) { SWY.turn = null; SW.hull.hold = false; }
-    } else { try { _tick(); } finally { SEA_EDGE.r = r0; OUTER.r = o0; } if (d0 < -4 && id !== 'ford' && P.sailing) { if (SW.hull.back) say(id);      /* backed over the line: the current holds her, and says so */ const px = BOAT.x + nx * 2.2 * DT, pz = BOAT.z + nz * 2.2 * DT; if (SW.free(px, pz)) { BOAT.x = px; BOAT.z = pz; P.x = px; P.z = pz; } } }
+      if ((Math.abs(wrapA(U.a - BOAT.ang)) < 0.12 && (U.back ? d0 > 14 && U.t > 3 : d0 > -8)) || U.t > 9) { SWY.turn = null; SW.hull.hold = false; }
+    } else { try { _tick(); } finally { SEA_EDGE.r = r0; OUTER.r = o0; } if (d0 < -4 && id !== 'ford' && P.sailing) { const px = BOAT.x + nx * 2.2 * DT, pz = BOAT.z + nz * 2.2 * DT; if (SW.free(px, pz)) { BOAT.x = px; BOAT.z = pz; P.x = px; P.z = pz; } } }
     head();
   };
 
@@ -64315,6 +64382,547 @@ if (TIER.on) (function () {
     T.tier = { name: TIER.name, pick: TIER.pick, why: TIER.why, scale: +TIER.scale.toFixed(3), w: canvas.width, h: canvas.height, half: TIER.half, gov: G.on, steps: TIER.T.steps, mean: +G.mean.toFixed(1), p90: +G.p90.toFixed(1) };
     if (dbg) { const d = lastNow - last; last = lastNow; if (d < 1000) { acc += d; cnt++; worst = Math.max(worst, d); }
       if (lastNow - dbgT > 500 && cnt) { dbgT = lastNow; shown = `${TIER.name} (${TIER.pick}, ${TIER.why})  scale ${TIER.scale.toFixed(2)}  ${canvas.width}x${canvas.height} of ${innerWidth}x${innerHeight}@${devicePixelRatio}\n${(1000 * cnt / acc).toFixed(0)} fps  frame ${(acc / cnt).toFixed(1)} ms  worst ${worst.toFixed(0)}  p90 ${G.p90.toFixed(1)}  script ${cpuMs.toFixed(1)}  every ${G.period.toFixed(0)}\ncalls ${TL.calls}  tris ${(TL.tris / 1000).toFixed(0)}k  msaa ${PN.msaa}  half ${TIER.half ? 'yes' : 'NO'}  steps ${TIER.T.steps}\n${G.say}`; dbg.textContent = shown; acc = cnt = worst = 0; } }
+  });
+})();
+</script>
+<script>
+/* ═══════════════════ r56 — THE SILVERRUN ROAD (cycle 27) ═══════════════════
+   The walk from Cinder Pass to the Wyrm's mountain, made into a road. High tier only; LEGACY: nothing runs.
+   Measured before this part (studio/playtests/road-measure.mjs): a sprint up the dry bed loses a heart every 20 s, he faints
+   near (1050,500), and p6b wakes him at the last spring he TOUCHED — spring 0 at (390,130), 800 m back — so he walks the
+   same mill and wheel two and three times. That was the "duplicated" forest.
+   What stands here, all placed by arc length s along RD.path (= p6b's RIVER, the mount's line too):
+     · WAY-SHADES (rdStations): an awning and a tall pennant on the line every 140-160 m. Under one: shade, a heart back,
+       the swelter clock reset, and it is where a faint wakes him (nearestShadeSpot wrap) — never down the road again.
+     · BOUGH-SLINGS (rdSlings): two bent poles and a band. Step on the pad on foot and it throws him ~110 m up the road
+       in a high arc, cutting the river's bends. Not for a rider (MT.riding) — the line under it stays open and flat.
+     · PEARLS: Silverrun pearls along the bed and hung in every sling's arc. Count on screen; SAVE.rd (additive).
+     · LOGS AND JARS: a fallen log on each running leg with three pearls hung over it (one sprint-jump takes them); five
+       sealed river-jars beside the bed that only the flying cut cracks (VB.targets; saved as SAVE.vb.o.rdJarN).
+       p6b adds four pairs of boars on the bed itself (ROAD_BOARS, high tier only).
+     · PEOPLE (caAdd): a charcoal-burner, the ferryman of the dry ferry, and the pearl-counter at the mountain's foot,
+       who pays salt for pearls.
+     · THE HUM: a pale column over the sealed basin so the goal is in the sky from the first sling.
+   Nothing here is solid. Interfaces: RD.path, RD.len, rdAt(s), RD.stations, RD.slings, RD.pearls, RD.log (beats),
+   RD.marks (named things, for the duplicate gate), RD.wet / rdSetWet, __fm.road. */
+const RD = { on: !LEGACY, path: RIVER, len: RIVER_LEN, stations: [], slings: [], pearls: [], people: [], marks: [], log: [], fly: null, got: 0, flights: 0, lastBeat: 0, errors: [] };
+function rdAt(s) {
+  s = clamp(s, 0, RD.len - 0.01); let i = 0; while (i < RIVER_CUM.length - 2 && RIVER_CUM[i + 1] < s) i++;
+  const a = RIVER[i], b = RIVER[i + 1], l = RIVER_CUM[i + 1] - RIVER_CUM[i], t = (s - RIVER_CUM[i]) / l, dx = (b[0] - a[0]) / l, dz = (b[1] - a[1]) / l;
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, dx, dz];
+}
+function rdBeat(k, n, x, z) { RD.log.push({ k, n, x: Math.round(x), z: Math.round(z), t: simTick }); RD.lastBeat = simTick; }
+const RD_CLOTH = [col(0x2f6fb0), col(0x3a8f8a), col(0x5a9a4a), col(0xb9a23a), col(0xd9862e), col(0xc8593a), col(0xa83a5a), col(0x7a4a9a)];
+const RD_WOOD = col(0x5a4030), RD_BONE = col(0xe9e0cc), RD_GLOW = col(0xfff0b0), RD_BAND = col(0xe0452a);
+/* When the Silverrun runs again (phase 4 on) the bed is a river and the skiff is the road: the dry road's pieces sink out
+   of sight (their chunk culling still owns .visible, so they are lowered and moved to an undrawn layer) and nothing here ticks. */
+function rdKeep(mesh) { if (mesh) (RD.meshes || (RD.meshes = [])).push(mesh); return mesh; }
+function rdSetWet(w) { RD.wet = w; for (const m of RD.meshes || []) { m.position.y = w ? -400 : 0; m.updateMatrix(); m.updateMatrixWorld(true); m.traverse(o => o.layers.set(w ? 5 : 0)); } for (const j of RD.jars || []) j.mesh.visible = !w && !j.open; if (w) for (const p of RD.pearls) p.m.visible = false; }
+function rdQuad(md, a, b, c, d, cl, o, cool) { foT(md, a, b, c, cl, o, cool); foT(md, a, c, d, cl, o, cool); }
+function rdBoth(md, a, b, c, d, cl) { rdQuad(md, a, b, c, d, cl, [0, 1, 0]); rdQuad(md, a, b, c, d, mix3(cl, [0.1, 0.1, 0.12], 0.45), [0, -1, 0]); }
+
+/* a way-shade: four posts, a cloth roof in this station's colour, a tall mast with a long pennant, a water jar */
+function rdStationBuild(st, i) {
+  const [x, z, dx, dz] = rdAt(st.s), nx = -dz, nz = dx, cl = RD_CLOTH[i % RD_CLOTH.length], g = (u, v) => groundH(x + dx * u + nx * v, z + dz * u + nz * v);
+  const W = (u, v, h) => [x + dx * u + nx * v, g(u, v) + h, z + dz * u + nz * v];
+  st.x = x; st.z = z; st.cl = cl;
+  rdKeep(wkPlace('rdShade' + i, x, z, (md, gl) => {
+    const hw = 4.2, hl = 3.6, hi = 3.7 + (i % 3) * 0.5;
+    for (const [u, v] of [[-hl, -hw], [-hl, hw], [hl, -hw], [hl, hw]]) brhBeam(md, W(u, v, -0.3), W(u * 0.96, v * 0.96, hi + (u > 0 ? 0.7 : 0)), 0.11, RD_WOOD, 0.08, true);
+    const lite = mix3(cl, RD_BONE, 0.3);
+    rdBoth(md, W(-hl - 0.5, -hw - 0.4, hi - 0.5), W(-hl - 0.5, hw + 0.4, hi - 0.5), W(0, hw + 0.2, hi + 0.5), W(0, -hw - 0.2, hi + 0.5), cl);
+    rdBoth(md, W(0, -hw - 0.2, hi + 0.5), W(0, hw + 0.2, hi + 0.5), W(hl + 0.5, hw + 0.4, hi + 1.5), W(hl + 0.5, -hw - 0.4, hi + 1.5), lite);
+    // scalloped valances front and back, so the colour shows from the road, not only from the air
+    for (const [u, h0] of [[-hl - 0.5, hi - 0.5], [hl + 0.5, hi + 1.5]]) for (let k = 0; k < 6; k++) { const v0 = -hw - 0.4 + k * (hw * 2 + 0.8) / 6, v1 = v0 + (hw * 2 + 0.8) / 6, c2 = k % 2 ? cl : lite;
+      for (const o of [-1, 1]) { foT(md, W(u, v0, h0), W(u, v1, h0), W(u, (v0 + v1) / 2, h0 - 1.25), c2, [dx * o, 0, dz * o]); } }
+    // the mast and its pennant: the station's number is its number of tails
+    const mh = 15 + (i % 2) * 3, m0 = W(0, hw + 0.9, -0.3), m1 = W(0, hw + 0.9, mh); brhBeam(md, m0, m1, 0.16, RD_WOOD, 0.07, true);
+    const tails = 1 + (i % 3);
+    for (let k = 0; k < tails; k++) { const y0 = mh - 0.2 - k * 2.5, L = 8 - k * 1.6, c2 = k ? mix3(cl, RD_BONE, 0.4) : cl;
+      for (const o of [-1, 1]) { foT(md, W(0, hw + 0.9, y0), W(0, hw + 0.9, y0 - 2.2), W(L, hw + 0.9, y0 - 1.5 - k * 0.2), c2, [nx * o, 0, nz * o]); } }
+    // glow: a lamp at the mast head, seen through the heat
+    const t = W(0, hw + 0.9, mh + 0.5), r = 0.38;
+    foT(gl, [t[0] - r, t[1], t[2]], [t[0] + r, t[1], t[2]], [t[0], t[1] + r * 1.6, t[2]], RD_GLOW, [0, 0, 1], true); foT(gl, [t[0], t[1], t[2] - r], [t[0], t[1], t[2] + r], [t[0], t[1] + r * 1.6, t[2]], RD_GLOW, [1, 0, 0], true);
+    foT(gl, [t[0] - r, t[1], t[2]], [t[0] + r, t[1], t[2]], [t[0], t[1] - r * 1.6, t[2]], RD_GLOW, [0, 0, 1], true); foT(gl, [t[0], t[1], t[2] - r], [t[0], t[1], t[2] + r], [t[0], t[1] - r * 1.6, t[2]], RD_GLOW, [1, 0, 0], true);
+    // the water jar, off the line
+    const j = W(-1.6, -hw + 0.7, 0); for (let k = 0; k < 6; k++) { const a = k / 6 * TAU, b = (k + 1) / 6 * TAU, R = 0.42;
+      rdQuad(md, [j[0] + Math.cos(a) * R * 0.6, j[1], j[2] + Math.sin(a) * R * 0.6], [j[0] + Math.cos(b) * R * 0.6, j[1], j[2] + Math.sin(b) * R * 0.6], [j[0] + Math.cos(b) * R, j[1] + 0.55, j[2] + Math.sin(b) * R], [j[0] + Math.cos(a) * R, j[1] + 0.55, j[2] + Math.sin(a) * R], col(0xb5683e), [Math.cos(a), 0, Math.sin(a)]);
+      rdQuad(md, [j[0] + Math.cos(a) * R, j[1] + 0.55, j[2] + Math.sin(a) * R], [j[0] + Math.cos(b) * R, j[1] + 0.55, j[2] + Math.sin(b) * R], [j[0] + Math.cos(b) * R * 0.5, j[1] + 0.95, j[2] + Math.sin(b) * R * 0.5], [j[0] + Math.cos(a) * R * 0.5, j[1] + 0.95, j[2] + Math.sin(a) * R * 0.5], col(0x9a5230), [Math.cos(a), 0.5, Math.sin(a)]); }
+  }));
+  FSHADE.push({ x, z, r: 5.2 });
+  RD.marks.push({ n: 'way-shade ' + (i + 1), x: Math.round(x), z: Math.round(z) });
+}
+/* a bough-sling: two bent poles leaning up the road, a red band between them, a bright pad */
+function rdSlingBuild(sl, i) {
+  const [x, z] = rdAt(sl.s); let s1 = sl.s + sl.d, L = rdAt(s1);
+  for (let k = 0; k < 8 && (worldSolidAt(L[0], L[1]) || fWallAt(L[0], L[1])); k++) { s1 += 6; L = rdAt(s1); }
+  const dd = Math.hypot(L[0] - x, L[1] - z), dx = (L[0] - x) / dd, dz = (L[1] - z) / dd, nx = -dz, nz = dx;
+  Object.assign(sl, { x, z, lx: L[0], lz: L[1], dx, dz, dist: dd, s1, y0: groundH(x, z), y1: groundH(L[0], L[1]), H: 36, T: Math.round(60 * (2.6 + dd / 130)) });
+  const W = (u, v, h) => [x + dx * u + nx * v, groundH(x + dx * u + nx * v, z + dz * u + nz * v) + h, z + dz * u + nz * v];
+  rdKeep(wkPlace('rdSling' + i, x, z, (md, gl) => {
+    for (const v of [-3.6, 3.6]) { let p = W(-1.5, v, -0.4); for (let k = 1; k <= 6; k++) { const t = k / 6, q = W(-1.5 + t * t * 5.5, v * (1 - t * 0.25), t * 9.5 - t * t * 1.2); brhBeam(md, p, q, 0.2 - t * 0.09, k % 2 ? RD_WOOD : col(0x6e5038), 0.2 - (t + 0.16) * 0.09, true); p = q; } }
+    const a = W(4, -2.7, 8.3), b = W(4, 2.7, 8.3), c = W(-0.6, 0, 1.2);
+    brhBeam(md, a, c, 0.09, RD_BAND, 0.13, true); brhBeam(md, b, c, 0.09, RD_BAND, 0.13, true);
+    rdBoth(md, W(-1.3, -0.7, 0.9), W(-1.3, 0.7, 0.9), W(0.1, 0.7, 1.5), W(0.1, -0.7, 1.5), col(0x8a3020));
+    // the pad: a pale ring on the bed, and arrows up the road
+    for (let k = 0; k < 14; k++) { const a0 = k / 14 * TAU, a1 = (k + 0.7) / 14 * TAU, r0 = 1.7, r1 = 2.15, P4 = (r, an) => W(Math.cos(an) * r, Math.sin(an) * r, 0.12);
+      rdQuad(gl, P4(r0, a0), P4(r0, a1), P4(r1, a1), P4(r1, a0), RD_GLOW, [0, 1, 0], true); }
+    for (let k = 0; k < 3; k++) foT(gl, W(3.2 + k * 2.2, -0.9, 0.14), W(3.2 + k * 2.2, 0.9, 0.14), W(4.6 + k * 2.2, 0, 0.14), RD_GLOW, [0, 1, 0], true);
+  }));
+  RD.marks.push({ n: 'bough-sling ' + (i + 1), x: Math.round(x), z: Math.round(z) });
+}
+/* kind: 'air' hangs in a sling's arc · 'jump' hangs over a log, only a jump takes it · 'ground' · 'jar' is shut in a river-jar */
+function rdPearlAdd(x, y, z, kind, jar) {
+  const m = new THREE.Mesh(RD.pGeo, RD.pMat); m.position.set(x, y, z); m.name = 'rdPearl'; m.visible = false; scene.add(m);
+  const p = { x, y, z, kind, air: kind === 'air', got: false, m, jar: jar || null }; RD.pearls.push(p); return p;
+}
+/* a sealed river-jar: taller than Wick, banded, a pale seam. Only the flying cut (hold the sword, let go) cracks it. */
+function rdJarBuild(jar, i) {
+  const [x0, z0, dx, dz] = rdAt(jar.s), x = x0 - dz * jar.off, z = z0 + dx * jar.off, y = groundH(x, z); Object.assign(jar, { x, z, y, open: vbOpened('rdJar' + i) });
+  const md = MD(), prof = [[0.55, 0], [0.95, 0.5], [1.05, 1.1], [0.85, 1.7], [0.5, 2.05], [0.62, 2.25]], N = 9;
+  for (let r = 0; r < prof.length - 1; r++) for (let k = 0; k < N; k++) { const a = k / N * TAU, b = (k + 1) / N * TAU, A = prof[r], B = prof[r + 1], cl = r === 2 ? col(0xe8f6ff) : (k + r) % 2 ? col(0xb5683e) : col(0xa85a34);
+    rdQuad(md, [x + Math.cos(a) * A[0], y + A[1], z + Math.sin(a) * A[0]], [x + Math.cos(b) * A[0], y + A[1], z + Math.sin(b) * A[0]], [x + Math.cos(b) * B[0], y + B[1], z + Math.sin(b) * B[0]], [x + Math.cos(a) * B[0], y + B[1], z + Math.sin(a) * B[0]], cl, [Math.cos(a), 0.2, Math.sin(a)]); }
+  for (let k = 0; k < N; k++) { const a = k / N * TAU, b = (k + 1) / N * TAU; foT(md, [x, y + 2.3, z], [x + Math.cos(a) * 0.62, y + 2.25, z + Math.sin(a) * 0.62], [x + Math.cos(b) * 0.62, y + 2.25, z + Math.sin(b) * 0.62], col(0x8a4a2c), [0, 1, 0]); }
+  jar.mesh = mdMesh(md, WORLD_MAT, false); jar.mesh.name = 'rdJar'; jar.mesh.visible = !jar.open; scene.add(jar.mesh);
+  jar.pearls = [0, 1, 2].map(k => rdPearlAdd(x + Math.cos(k * 2.1 + i) * 1.5, y + 0.9, z + Math.sin(k * 2.1 + i) * 1.5, 'jar', jar));
+  VB.targets.push({ k: 'rdJar' + i, x, y: y + 1.2, z, r: 1.5, done: () => jar.open, hit() { jar.open = true; jar.mesh.visible = false; vbOpen('rdJar' + i); SFX.pop(); SFX.chime(1.4); burst(psSparkle, x, y + 1.2, z, 34, 3, 2.6, 1.1); rdBeat('jar', 'river-jar ' + (i + 1), x, z); } });
+  RD.marks.push({ n: 'river-jar ' + (i + 1), x: Math.round(x), z: Math.round(z) });
+}
+function rdCount() { if (!RD.el) return; RD.el.textContent = '\u25C8 ' + RD.got + ' / ' + RD.pearls.length; }
+function rdSaveBits() { let s = ''; for (const p of RD.pearls) s += p.got ? '1' : '0'; return s; }
+function rdApplySave() {
+  if (!SAVE) return; const r = SAVE.rd || (SAVE.rd = { p: '', paid: 0, st: 0 }); RD.got = 0;
+  RD.pearls.forEach((p, i) => { p.got = r.p[i] === '1'; if (p.got) { RD.got++; p.m.visible = false; } });
+  if (RD.jars) RD.jars.forEach((j, i) => { j.open = vbOpened('rdJar' + i); j.mesh.visible = !j.open && !RD.wet; });
+  { const w = typeof riverWet === 'function' && riverWet(); if (w !== !!RD.wet) rdSetWet(w); }
+  rdCount();
+}
+function rdInit() {
+  // the plan, by arc length: a sling every 300 m, a way-shade where it lands and another before the next
+  for (let k = 0; k < 8; k++) RD.slings.push({ s: 40 + k * 300, d: 110 });
+  for (let k = 0; k < 8; k++) { RD.stations.push({ s: 172 + k * 300, dir: 1 }); RD.stations.push({ s: 310 + k * 300, dir: -1 }); }
+  for (const st of RD.stations) for (let k = 0; k < 4; k++) { const q = rdAt(st.s); if (FSPRINGS.some(f => Math.hypot(f.x - q[0], f.z - q[1]) < 30) || FCLUSTERS.some(c => c.id !== 'camp' && Math.hypot(c.x - q[0], c.z - q[1]) < c.r + 6)) st.s += 22 * st.dir; else break; }      // never on top of a spring or a built place
+  RD.stations = RD.stations.filter(st => { const q = rdAt(st.s); return st.s < RD.len - 60 && Math.hypot(q[0] - CROWN.x, q[1] - CROWN.z) > 158; });      // the mountain is another lane's
+  RD.stations.forEach(rdStationBuild); RD.slings.forEach(rdSlingBuild);
+  RD.pGeo = new THREE.OctahedronGeometry(0.42, 0); RD.pMat = new THREE.MeshBasicMaterial({ color: 0xe8f6ff, fog: false });
+  for (const sl of RD.slings) for (const k of [0.3, 0.5, 0.7]) rdPearlAdd(lerp(sl.x, sl.lx, k), lerp(sl.y0, sl.y1, k) + 4 * sl.H * k * (1 - k) + 1.0, lerp(sl.z, sl.lz, k), 'air');
+  // each running leg: two pearls on the bed, a fallen log with three hung over it for one sprint-jump, two more on the bed
+  RD.logs = [];
+  for (let k = 0; k < 8; k++) { const s0 = 196 + k * 300; if (s0 + 92 > RD.len - 95) continue;
+    for (const [ds, o] of [[0, 2.4], [22, -2.4], [74, 2.2], [92, -1.5]]) { const [x, z, dx, dz] = rdAt(s0 + ds), px = x - dz * o, pz = z + dx * o; if (!worldSolidAt(px, pz)) rdPearlAdd(px, groundH(px, pz) + 0.9, pz, 'ground'); }
+    const [lx, lz, dx, dz] = rdAt(s0 + 50); if (FCLUSTERS.some(c => Math.hypot(c.x - lx, c.z - lz) < c.r + 4)) continue;
+    rdKeep(wkPlace('rdLog' + k, lx, lz, md => { let sd = k * 7 + 3; const rnd = () => { sd = (sd * 16807) % 2147483647; return sd / 2147483647; }; foLog(md, lx, lz, Math.atan2(dx, -dz) + (k % 2 ? 0.25 : -0.2), 9, 0.42, k % 2 ? col(0x6e5038) : col(0x8a7a66), rnd); }));
+    for (const [ds, h] of [[-1.5, 1.75], [0, 2.15], [1.5, 1.75]]) rdPearlAdd(lx + dx * ds, groundH(lx + dx * ds, lz + dz * ds) + h, lz + dz * ds, 'jump');
+    RD.logs.push({ x: lx, z: lz }); }
+  // river-jars beside the bed, for the flying cut
+  RD.jars = [250, 850, 1450, 1750, 2090].map(s => ({ s, off: 6.2 })); RD.jars.forEach((j, i) => { j.off *= i % 2 ? -1 : 1; rdJarBuild(j, i); });
+  // the hum: a pale column over the sealed basin, drawn through the haze
+  { const g = new THREE.PlaneGeometry(22, 420), mt = new THREE.MeshBasicMaterial({ color: 0xcfeaff, transparent: true, opacity: 0.42, depthWrite: false, fog: false, side: THREE.DoubleSide });
+    const a = new THREE.Mesh(g, mt), b = new THREE.Mesh(g, mt); b.rotation.y = Math.PI / 2; a.add(b); a.position.set(HUM_SPOT.x, groundH(HUM_SPOT.x, HUM_SPOT.z) + 210, HUM_SPOT.z); a.name = 'rdHum'; a.visible = false; scene.add(a); RD.hum = a; }
+  // people of the road
+  const mk = o => Object.assign({}, HK_NPC.finn, { beard: null, cap: null, hat: null, hood: null, armOut: 0, broad: 1, skirt: 1.2 }, o);
+  const add = (d, s, off) => { const [x, z, dx, dz] = rdAt(s); d.x = x - dz * off; d.z = z + dx * off; d.face = Math.atan2(dz * off, -dx * off) ; const p = caAdd(d); d.talk.forEach((lines, i) => { DLG['ca_' + d.id + i] = { name: d.name, lines }; });
+    RD.people.push({ id: d.id, x: d.x, z: d.z, seen: false }); RD.marks.push({ n: d.name, x: Math.round(d.x), z: Math.round(d.z) }); return p; };
+  add({ id: 'rdburner', name: 'HASK THE CHARCOAL-BURNER', base: 'cCarry', idle: ['gWipe', 'gThink', 'gShade'], greet: 'gNod',
+    spec: mk({ h: 1.8, broad: 1.15, hairStyle: 'bald', hat: col(0xd9c07a), beard: col(0x2a2622), skin: col(0x8a5a3c), eye: col(0x2e2018), tunic: col(0x4a4440), trim: col(0xd9862e), shirt: col(0xd9862e), bracer: col(0x2a2622), cuff: col(0xd9862e), belt: col(0xc8593a), pants: col(0x4a423a), boot: col(0x2a2018), skirt: 0.5 }),
+    talk: [['Nobody needs charcoal. The whole forest is charcoal that hasn\u2019t been told.', 'Keep to the cloth. Shade to shade, and the sun never gets its count to twenty.', 'The bent boughs will throw you if you stand on the mark. The river-folk used them for mail. You are lighter than mail.'], ['Shade to shade. And mind the pearls: the river left them when it left.']] }, 470, 11.5);
+  add({ id: 'rdferry', name: 'OLLO THE FERRYMAN', base: 'cMend', idle: ['gThink', 'gInspect', 'gShade'], greet: 'gWave',
+    spec: mk({ h: 1.7, lean: 1.1, hairStyle: 'short', hair: col(0xb8b2a4), beard: col(0xb8b2a4), hat: col(0xc9b58c), skin: col(0xa9744e), eye: col(0x3a4a54), tunic: col(0x3f5f78), trim: col(0xe9e0cc), shirt: col(0xd9c7a0), bracer: col(0x3f5f78), cuff: col(0xd9c7a0), belt: col(0x5a4030), pants: col(0x54452f), boot: col(0x3a2c22), skirt: 0.6 }),
+    talk: [['Ferry\u2019s free. Walk across. Everyone does, it breaks my heart.', 'The water went up the mountain and didn\u2019t come down. Something up there is sitting on it.', 'You hear that hum, over the trees? Follow the pale light. That\u2019s where my river is.'], ['Pale light over the trees. That\u2019s where my river went.']] }, 1322, -11.5);
+  add({ id: 'rdcounter', name: 'MARRE THE PEARL-COUNTER', base: 'cElder', idle: ['gInspect', 'gThink', 'gListen'], greet: 'gNod',
+    spec: mk({ h: 1.6, lean: 0.9, hood: col(0xe8f6ff), hairStyle: 'bald', skin: col(0x83583c), eye: col(0x6a8aa0), tunic: col(0x6a5a8a), trim: col(0xe8f6ff), shirt: col(0x6a5a8a), bracer: col(0xe8f6ff), cuff: col(0xe8f6ff), belt: col(0xe8f6ff), pants: col(0x3a3050), boot: col(0x5a4030), skirt: 1.9 }),
+    talk: [['Pearls. The Silverrun grew one for every year it ran. Show me what the bed gave you.', 'I pay salt for them, and cold water, which is worth more. The mountain is thirsty work.'], ['Bring me the river\u2019s years and I\u2019ll pay you for each.']] }, 2262, 11);
+  // count on screen
+  const el = document.createElement('div'); el.id = 'rdCount'; el.style.cssText = 'position:fixed;right:14px;top:92px;font:600 15px/1 system-ui,sans-serif;color:#e8f6ff;text-shadow:0 1px 3px #000c;letter-spacing:.04em;pointer-events:none;opacity:0;transition:opacity .4s;z-index:5';
+  document.body.appendChild(el); RD.el = el;
+  rdApplySave();
+  { const f = window.__forestApplySave; window.__forestApplySave = function () { if (f) f(); rdApplySave(); }; }
+
+  /* a faint on the road wakes him under the nearest way-shade, never back down the river at a spring he touched long ago */
+  { const ns = nearestShadeSpot; nearestShadeSpot = function (x, z) { const r = ns(x, z);
+      if (!inForestQ(x, z) || !FSPRINGS.some(q => q.x === r.x && q.z === r.z)) return r;
+      let best = null, bd = Math.hypot(r.x - x, r.z - z); for (const st of RD.stations) { const d = Math.hypot(st.x - x, st.z - z); if (d < bd) { bd = d; best = st; } }
+      if (best) { RD.wakes = (RD.wakes || 0) + 1; return { x: best.x, z: best.z }; } return r; }; }
+
+  { const tp = tickPlayer; tickPlayer = function () { tp(); if (state === 'play') rdTick(); }; }
+  { const af = animateForest; animateForest = function (dtv, now, ccx, ccz) { af(dtv, now, ccx, ccz); rdAnimate(now); }; }
+}
+function rdTick() {
+  const inF = P.x > 180 && inForestQ(P.x, P.z), F = RD.fly;
+  if (F) {   // in the sling's arc: the road carries him
+    const k = Math.min(1, (simTick - F.t0) / F.sl.T), sl = F.sl, e = k * k * (3 - 2 * k) * 0.25 + k * 0.75;
+    P.x = lerp(sl.x, sl.lx, e); P.z = lerp(sl.z, sl.lz, e); P.fy = lerp(sl.y0, sl.y1, e) + 4 * sl.H * e * (1 - e); P.air = true; P.jvy = 0;
+    P.vx = sl.dx * sl.dist / sl.T * 60 * 0.2; P.vz = sl.dz * sl.dist / sl.T * 60 * 0.2; swelterT = 0;
+    if (k >= 1) { RD.fly = null; P.fy = groundH(P.x, P.z) + 0.25; P.jvy = -5; P.vx = sl.dx * 5; P.vz = sl.dz * 5; burst(psSparkle, P.x, P.fy + 0.3, P.z, 18, 1.6, 1.2, 0.8); SFX.pop(); rdBeat('land', 'sling', P.x, P.z); }
+  }
+  if ((simTick & 63) === 0) { const w = typeof riverWet === 'function' && riverWet(); if (w !== !!RD.wet) rdSetWet(w); }
+  if (!inF || RD.wet) { if (RD.el && RD.elOn) { RD.el.style.opacity = '0'; RD.elOn = false; } return; }
+  if (RD.el && !RD.elOn) { RD.el.style.opacity = '1'; RD.elOn = true; rdCount(); }
+  const riding = typeof MT !== 'undefined' && MT.riding;
+  if (!F && !riding && !P.air && !P.sailing && !P.skiffing && !P.skPunting) for (const sl of RD.slings) {
+    const ox = P.x - sl.x, oz = P.z - sl.z, al = ox * sl.dx + oz * sl.dz, la = Math.abs(oz * sl.dx - ox * sl.dz);      // the whole gate between the poles
+    if (al > -1.8 && al < 2.2 && la < 3.3 && simTick - (sl.at || -999) > 240) { sl.at = simTick; RD.fly = { sl, t0: simTick }; RD.flights++; PF.jumped = false; SFX.chime(0.7); burst(psSparkle, P.x, P.fy + 1, P.z, 22, 2.2, 2.4, 0.9);
+      if (!RD.told) { RD.told = 1; showCaption('The bough-sling throws you up the road.', 2600); } rdBeat('sling', 'bough-sling', sl.x, sl.z); break; }
+  }
+  for (let i = 0; i < RD.stations.length; i++) { const st = RD.stations[i], d = Math.hypot(P.x - st.x, P.z - st.z);
+    if (d < 5 && simTick - (st.at || -99999) > 1800) { st.at = simTick; swelterT = 0; if (P.hearts > 0 && P.hearts < P.maxHearts) { P.hearts = Math.min(P.maxHearts, P.hearts + 1); SFX.relief && SFX.relief(); burst(psSparkle, P.x, P.fy + 1, P.z, 12, 1, 1.2, 1); }
+      if (!RD.toldS) { RD.toldS = 1; showCaption('Way-shade. The road runs shade to shade.', 2800); } rdBeat('shade', 'way-shade ' + (i + 1), st.x, st.z); } }
+  if (RD.jars && !RD.toldJ) for (const j of RD.jars) if (!j.open && Math.hypot(P.x - j.x, P.z - j.z) < 7) { RD.toldJ = 1; showCaption('A sealed river-jar. Hold the sword until the glass rings, then let the cut fly.', 4200); rdBeat('see', 'river-jar', j.x, j.z); }
+  let took = false;
+  for (const p of RD.pearls) { if (p.got) continue; const dx = P.x - p.x, dz = P.z - p.z; if (dx > 4 || dx < -4 || dz > 4 || dz < -4) continue;
+    if (p.jar && !p.jar.open) continue;
+    if (Math.hypot(dx, dz) < (p.air ? 3.4 : 1.5) && Math.abs(P.fy + 0.9 - p.y) < (p.air ? 5 : p.kind === 'jump' ? 1.0 : 2.2)) { p.got = true; p.m.visible = false; RD.got++; took = true; SFX.pickup(); burst(psSparkle, p.x, p.y, p.z, 10, 1.4, 1.2, 0.7); rdBeat('pearl', p.kind, p.x, p.z); } }
+  if (took) { rdCount(); SAVE.rd = SAVE.rd || { p: '', paid: 0 }; SAVE.rd.p = rdSaveBits(); if (!RD.fly) storeSave(); }
+  for (const q of RD.people) { const d = Math.hypot(P.x - q.x, P.z - q.z); if (!q.seen && d < 20) { q.seen = true; rdBeat('person', q.id, q.x, q.z); }
+    if (q.id === 'rdcounter' && d < 5 && SAVE.rd && RD.got > (SAVE.rd.paid || 0)) { const n = RD.got - (SAVE.rd.paid || 0); SAVE.rd.paid = RD.got; P.salt += n; SAVE.salt = P.salt; P.hearts = P.maxHearts; storeSave(); SFX.chestOpen();
+      showCaption('Marre counts ' + n + ' pearls: ' + n + ' salt, and cold water. ' + (RD.got >= RD.pearls.length ? 'Every year the river ran.' : RD.got + ' of ' + RD.pearls.length + ' of the river\u2019s years.'), 4200); rdBeat('pay', 'pearl-counter', q.x, q.z); } }
+  if (!RD.placeSeen) RD.placeSeen = {};
+  if ((simTick & 15) === 0) for (const c of FCLUSTERS) if (!RD.placeSeen[c.id] && Math.hypot(P.x - c.x, P.z - c.z) < c.r + 14) { RD.placeSeen[c.id] = 1; rdBeat('place', c.id, c.x, c.z); }
+}
+function rdAnimate(now) {
+  const t = now * 0.001, px = P.x, pz = P.z; if (RD.wet) { if (RD.hum) RD.hum.visible = false; return; }
+  for (const p of RD.pearls) { if (p.got) continue; const dx = p.x - px, dz = p.z - pz, v = dx * dx + dz * dz < 150 * 150 && !(p.jar && !p.jar.open); if (p.m.visible !== v) p.m.visible = v; if (v) { p.m.rotation.y = t * 2 + p.x; p.m.position.y = p.y + Math.sin(t * 2.4 + p.z) * 0.14; } }
+  if (RD.hum) { RD.hum.visible = QUEST.q === 4 && SAVE && !SAVE.basinOpen && px > 180; RD.hum.rotation.y = t * 0.2; RD.hum.material.opacity = clamp(Math.hypot(px - HUM_SPOT.x, pz - HUM_SPOT.z) / 700, 0.06, 0.42); }      // a beacon from far off, a breath up close
+}
+if (RD.on) { try { rdInit(); } catch (e) { RD.errors.push(e.message); console.error('r56 road', e); } }
+window.__telemetryHooks.push(T => { T.road = { on: RD.on, stations: RD.stations.length, slings: RD.slings.length, jars: RD.jars ? RD.jars.filter(j => j.open).length : 0, pearls: RD.pearls.length, got: RD.got, flights: RD.flights, flying: !!RD.fly, beats: RD.log.length, wakes: RD.wakes || 0, errors: RD.errors }; });
+</script>
+<script>
+/* ═══════════════════ r57 — THE SHADEFAN: A MOUNT FOR THE FOREST ROAD (cycle 27, lane bet/mount) ═══════════════════
+   A tall running bird of the burnt pinewood that carries its own shade: a fan of tail plumes it holds over its rider at a walk and a trot,
+   and lays flat behind it at the gallop (so the sun still counts when he hurries, and the fan is real shade when he does not).
+   It waits at the forest camp (250,60). Hold out a hand, and it is his: SAVE.mt = { o: 1 } (additive; old saves load unchanged).
+   Riding replaces tickPlayerBody (not tickPlayer: every wrapper, the clocks and the press buffers still run) and sets P from the bird.
+     stick = heading (turn radius grows with speed) · sprint = gallop · jump = leap · roll = get down · sword = vault off into the swing
+     · compass press on foot with her out of reach = whistle (she also follows by herself, and is never further than a call away).
+   Camera: writes CAM.dist/yaw/pitch BEFORE the chain, so the pose goes through the base rig and r20's lens like every other rig.
+   MT  .off .owned .riding .x .z .y .heading .spd · mtMount() mtDismount() mtCall() · __fmDebug.mount() · __fm.mount · `?mount=0` removes her. */
+const MT = { off: true, owned: false, riding: false, x: 246, z: 56, y: 0, heading: 1.2, spd: 0, vy: 0, air: false, turn: 0, skid: 0, balk: 0, stuckT: 0, side: 1, ph: 0, seatK: 0, camK: 0, camD: 4.6, fan: 1, lean: 0, pitch: 0,
+  land: 0, come: 0, placed: false, met: 0, bow: 0, lineAt: -9999, T: { n: { mounts: 0, dismounts: 0, calls: 0, balks: 0, jumps: 0, steps: 0 } }, GAL: 13.5, TROT: 7.2 };
+function mtMount() {}
+function mtDismount() {}
+function mtCall() {}
+if (!LEGACY && typeof HK_MAT !== 'undefined' && HK_MAT && QS.get('mount') !== '0') (function () {
+  MT.off = false;
+  const T = MT.T, N = T.n, CAMP = { x: 246, z: 56 }, WEST = 192;
+  /* ───────── the body: one skinned hide on r6's kit ───────── */
+  const REST = { root: [null, 0, 0, 0], body: ['root', 0, 1.30, 0], neck1: ['body', 0, 1.50, 0.60], neck2: ['neck1', 0, 1.86, 0.77], head: ['neck2', 0, 2.22, 0.75], jaw: ['head', 0, 2.285, 0.90], cr: ['head', 0, 2.44, 0.76],
+    fan0: ['body', 0, 1.42, -0.78], fan1: ['fan0', 0, 1.94, -0.84], fan2: ['fan1', 0, 2.66, -0.93], wgL: ['body', -0.38, 1.47, 0.22], wgR: ['body', 0.38, 1.47, 0.22] };
+  for (const [s, k] of [['L', -1], ['R', 1]]) Object.assign(REST, { ['hp' + s]: ['body', k * 0.20, 1.12, -0.02], ['kn' + s]: ['hp' + s, k * 0.22, 0.84, 0.20], ['ak' + s]: ['kn' + s, k * 0.21, 0.44, -0.14], ['ft' + s]: ['ak' + s, k * 0.21, 0.07, 0.02] });
+  const names = Object.keys(REST);
+  const A = { body: [0.80, 0.74, 0.62], belly: [0.93, 0.89, 0.79], back: [0.62, 0.58, 0.52], wing: [0.33, 0.38, 0.43], dark: [0.17, 0.17, 0.21], beak: [0.95, 0.63, 0.22], beak2: [0.80, 0.44, 0.16], leg: [0.80, 0.58, 0.30], fan: [0.12, 0.34, 0.37], fan2: [0.20, 0.50, 0.47],
+    tip: [0.95, 0.86, 0.56], cloth: [0.66, 0.17, 0.14], trim: [0.94, 0.87, 0.66], eye: [0.07, 0.06, 0.08], cheek: [0.93, 0.44, 0.24], hide: [0.36, 0.24, 0.17], white: [1, 1, 1] };
+  function make() {
+    const g = hkG(), B = { body: 1 };
+    const under = (a, p, c) => { const s = Math.sin(a); return s < -0.35 ? mix3(c, A.belly, hkSS(0.35, 0.8, -s)) : s > 0.6 ? mix3(c, A.back, hkSS(0.6, 0.95, s)) : c; };
+    const sp = (z, y, rx, up, dn, t, w) => { const c = Math.cos(t || 0), s = Math.sin(t || 0); return { c: [0, y, z], u: [1, 0, 0], v: [0, c, -s], ru: rx, rv: up, rvb: dn, col: A.body, colf: under, w: w || B }; };
+    hkLoft(g, [sp(-0.98, 1.43, 0.03, 0.03, 0.04), sp(-0.86, 1.41, 0.17, 0.13, 0.15), sp(-0.62, 1.37, 0.30, 0.22, 0.27), sp(-0.32, 1.33, 0.38, 0.27, 0.37), sp(0.0, 1.31, 0.41, 0.28, 0.43), sp(0.26, 1.33, 0.39, 0.29, 0.43), sp(0.46, 1.38, 0.33, 0.27, 0.38),
+      sp(0.60, 1.45, 0.24, 0.22, 0.28, 0.45, { body: 0.7, neck1: 0.3 }), sp(0.68, 1.54, 0.16, 0.15, 0.17, 0.9, { body: 0.4, neck1: 0.6 })], 20, { cap0: true, cap1: true });
+    /* the neck: an S, pale at the throat */
+    const nk = (y, z, r, w, c) => ({ c: [0, y, z], u: [1, 0, 0], v: [0, 0.3, 0.954], ru: r, rv: r * 1.12, col: c || A.body, colf: (a, p, cc) => Math.sin(a) > 0.3 ? mix3(cc, A.belly, 0.6) : cc, w });
+    hkLoft(g, [nk(1.44, 0.60, 0.17, { body: 0.6, neck1: 0.4 }), nk(1.58, 0.70, 0.135, { neck1: 1 }), nk(1.72, 0.76, 0.105, { neck1: 0.8, neck2: 0.2 }), nk(1.86, 0.78, 0.09, { neck1: 0.4, neck2: 0.6 }), nk(2.02, 0.765, 0.082, { neck2: 1 }), nk(2.16, 0.745, 0.082, { neck2: 0.5, head: 0.5 }), nk(2.27, 0.76, 0.09, { head: 1 })], 12, { cap0: true, cap1: true });
+    for (let i = 0; i < 7; i++) { const a = (i / 6 - 0.5) * 2.6; hkSpike(g, [Math.sin(a) * 0.15, 1.62, 0.66 + Math.cos(a) * 0.1], [Math.sin(a) * 0.6, -1, 0.25 * Math.cos(a)], 0.20, 0.06, 0.025, [0, 0, 0.02], A.belly, A.body, { neck1: 0.6, body: 0.4 }, 3); }      /* ruff */
+    /* the head: a round skull, a big warm beak, an eye with a brow, a cheek */
+    const H = { head: 1 };
+    hkBlob(g, [0, 2.345, 0.80], [0.125, 0.12, 0.155], A.body, H, 14, 9, (p, ux, uy, uz) => uy > 0.35 ? A.back : null);
+    const bk = (z, y, rx, ry, c) => ({ c: [0, y, z], u: [1, 0, 0], v: [0, 1, 0], ru: rx, rv: ry, col: c, w: H });
+    hkLoft(g, [bk(0.90, 2.335, 0.078, 0.062, A.beak), bk(1.02, 2.325, 0.066, 0.056, A.beak), bk(1.14, 2.30, 0.048, 0.042, A.beak), bk(1.23, 2.268, 0.026, 0.026, A.beak2), bk(1.27, 2.235, 0.006, 0.008, A.dark)], 10, { cap0: true, cap1: true });
+    const J = { jaw: 1 }, jw = (z, y, rx, ry, c) => ({ c: [0, y, z], u: [1, 0, 0], v: [0, 1, 0], ru: rx, rv: ry, col: c, w: J });
+    hkLoft(g, [jw(0.90, 2.275, 0.062, 0.026, A.beak2), jw(1.02, 2.262, 0.05, 0.022, A.beak2), jw(1.14, 2.25, 0.032, 0.016, A.beak2), jw(1.21, 2.245, 0.006, 0.006, A.beak2)], 8, { cap0: true, cap1: true });
+    for (const s of [-1, 1]) {
+      hkBlob(g, [s * 0.098, 2.375, 0.875], [0.032, 0.038, 0.036], A.eye, H, 8, 6); hkBlob(g, [s * 0.115, 2.39, 0.895], [0.011, 0.012, 0.011], A.white, H, 5, 4);
+      hkBlob(g, [s * 0.088, 2.425, 0.87], [0.045, 0.014, 0.05], A.belly, H, 7, 4);                              /* brow */
+      hkBlob(g, [s * 0.105, 2.30, 0.85], [0.03, 0.04, 0.055], A.cheek, H, 7, 5);
+      /* reins */
+      const rn = (x, y, z, w) => ({ c: [s * x, y, z], u: [1, 0, 0], v: [0, 0.7, -0.7], ru: 0.011, rv: 0.011, col: A.hide, w });
+      hkLoft(g, [rn(0.075, 2.29, 0.93, H), rn(0.14, 2.14, 0.84, { head: 0.5, neck2: 0.5 }), rn(0.20, 1.86, 0.70, { neck2: 0.4, neck1: 0.4, body: 0.2 }), rn(0.17, 1.70, 0.42, B), rn(0.03, 1.69, 0.21, B)], 5, { cap0: true, cap1: true });
+      /* wing: folded, slate, three long primaries */
+      const W = { ['wg' + (s < 0 ? 'L' : 'R')]: 1 };
+      hkBlob(g, [s * 0.40, 1.36, -0.10], [0.06, 0.17, 0.38], A.wing, W, 12, 8, (p, ux, uy, uz) => { p[1] -= uz * uz * 0.03; return uz < -0.45 ? mix3(A.wing, A.dark, hkSS(0.45, 0.95, -uz)) : uy > 0.5 ? mix3(A.wing, A.body, 0.5) : null; });
+      for (let i = 0; i < 4; i++) hkSpike(g, [s * 0.43, 1.42 - i * 0.07, -0.30], [s * 0.05, -0.12 - i * 0.05, -1], 0.52 - i * 0.07, 0.075, 0.018, [0, -0.03, 0], A.wing, i % 2 ? A.dark : A.trim, W, 3);
+      /* leg: a feathered drumstick, a scaled shank, three toes */
+      const S = s < 0 ? 'L' : 'R', hp = 'hp' + S, kn = 'kn' + S, ak = 'ak' + S, ft = 'ft' + S;
+      const lg = (y, z, x, rx, rf, c, w) => ({ c: [s * x, y, z], u: [1, 0, 0], v: [0, 0, 1], ru: rx, rv: rf, col: c, w });
+      hkLoft(g, [lg(1.22, -0.04, 0.17, 0.09, 0.16, A.body, B), lg(1.10, 0.02, 0.20, 0.135, 0.20, A.body, { body: 0.5, [hp]: 0.5 }), lg(0.97, 0.11, 0.215, 0.115, 0.165, A.body, { [hp]: 1 }), lg(0.86, 0.19, 0.22, 0.08, 0.10, A.belly, { [hp]: 0.6, [kn]: 0.4 }),
+        { ...lg(0.74, 0.12, 0.215, 0.058, 0.07, A.belly, { [kn]: 1 }), col2: A.leg }, lg(0.58, -0.02, 0.21, 0.038, 0.044, A.leg, { [kn]: 1 }), lg(0.46, -0.13, 0.21, 0.04, 0.05, A.leg, { [kn]: 0.5, [ak]: 0.5 }), lg(0.40, -0.14, 0.21, 0.043, 0.052, A.leg, { [ak]: 1 }),
+        lg(0.26, -0.07, 0.21, 0.03, 0.034, A.leg, { [ak]: 1 }), lg(0.13, 0.0, 0.21, 0.03, 0.034, A.leg, { [ak]: 0.8, [ft]: 0.2 }), lg(0.06, 0.02, 0.21, 0.038, 0.046, A.leg, { [ft]: 1 }), lg(0.01, 0.03, 0.21, 0.04, 0.05, A.leg, { [ft]: 1 })], 10, { cap0: true, cap1: true });
+      for (const q of [-0.45, 0, 0.45]) hkSpike(g, [s * 0.21 + q * 0.03, 0.04, 0.05], [q + s * 0.05, -0.04, 1], 0.27 - Math.abs(q) * 0.08, 0.036, 0.026, [0, -0.012, 0], A.leg, A.dark, { [ft]: 1 }, 3);
+      hkSpike(g, [s * 0.21, 0.045, 0.0], [0, -0.05, -1], 0.13, 0.03, 0.022, [0, 0, 0], A.leg, A.dark, { [ft]: 1 }, 2);
+      for (let i = 0; i < 4; i++) hkSpike(g, [s * (0.26 + (i % 2) * 0.03), 0.98 - i * 0.03, 0.02 + i * 0.05], [s * 0.25, -1, -0.5 + i * 0.12], 0.22, 0.06, 0.03, [0, 0, -0.03], A.body, A.belly, { [hp]: 1 }, 3);      /* breeches */
+      for (let i = 0; i < 3; i++) hkSpike(g, [s * 0.40, 1.17 - (i % 2) * 0.02, -0.26 + i * 0.2], [s * 0.2, -1, 0], 0.11, 0.022, 0.014, [0, 0, 0], A.trim, A.tip, B, 2);       /* tassels on the cloth's hem */
+    }
+    /* the crest: three plumes swept back (its ears) */
+    for (let i = 0; i < 3; i++) hkSpike(g, [(i - 1) * 0.04, 2.44, 0.78], [(i - 1) * 0.3, 0.55, -1], 0.34 - Math.abs(i - 1) * 0.07, 0.045, 0.014, [0, 0.07, 0], A.back, A.fan2, { cr: 1 }, 4);
+    /* the rump */
+    for (let i = 0; i < 7; i++) { const a = (i / 6 - 0.5) * 2.4; hkSpike(g, [Math.sin(a) * 0.17, 1.40 - Math.abs(Math.sin(a)) * 0.06, -0.84], [Math.sin(a) * 0.7, 0.15 - Math.cos(a) * 0.1, -1], 0.30, 0.07, 0.02, [0, -0.03, 0], A.body, A.wing, B, 3); }
+    /* THE FAN: nine long plumes on three bones; upright at rest, curled forward over the saddle as shade, laid back at the gallop */
+    for (let i = -4; i <= 4; i++) { if (!i) continue;      /* no plume down the middle: the rider is seen from behind between the quills */
+      const a = i * 0.215 + Math.sign(i) * 0.05, L = 2.1 - Math.abs(i) * 0.08, d = [Math.sin(a), Math.cos(a), -0.10], u = [Math.cos(a), -Math.sin(a), 0], rings = [];
+      for (let j = 0; j <= 9; j++) { const t = j / 9, wd = j === 9 ? 0.004 : 0.013 + 0.175 * hkSS(0.56, 0.78, t) * (1 - 0.4 * hkSS(0.82, 1, t));
+        const w = t < 0.3 ? { fan0: 1 - t / 0.3, fan1: t / 0.3 } : t < 0.72 ? { fan1: 1 - (t - 0.3) / 0.42, fan2: (t - 0.3) / 0.42 } : { fan2: 1 };
+        const eye = Math.abs(t - 0.80) < 0.09, c = eye ? A.tip : t > 0.92 ? A.fan2 : mix3(A.fan, A.fan2, hkSS(0.1, 0.75, t) * (i % 2 ? 0.9 : 0.5));
+        rings.push({ c: [d[0] * L * t, 1.42 + d[1] * L * t, -0.80 + d[2] * L * t - Math.abs(i) * 0.012], u, v: [0, 0, 1], ru: wd, rv: 0.014, col: t < 0.55 ? A.trim : c, colf: (ang, p, cc) => Math.abs(Math.cos(ang)) < 0.3 && t > 0.1 ? mix3(cc, A.trim, 0.55) : cc, w }); }
+      hkLoft(g, rings, 8, { cap0: true, cap1: true });
+    }
+    /* tack: a red burner's blanket with a pale hem, a pommel, a bedroll */
+    hkBlob(g, [0, 1.36, -0.07], [0.435, 0.275, 0.36], A.cloth, B, 22, 12, (p, ux, uy, uz) => (Math.abs(uz) > 0.72 || (uy < -0.42)) ? A.trim : Math.abs(Math.abs(uz) - 0.6) < 0.05 ? [0.5, 0.11, 0.1] : null);
+    hkBlob(g, [0, 1.655, 0.20], [0.055, 0.075, 0.06], A.hide, B, 8, 6); hkBlob(g, [0, 1.63, -0.02], [0.17, 0.045, 0.2], A.hide, B, 10, 6);
+    const br = (x, r, c) => ({ c: [x, 1.665, -0.40], u: [0, 1, 0], v: [0, 0, 1], ru: r, rv: r, col: c, w: B });
+    hkLoft(g, [br(-0.27, 0.05, A.trim), br(-0.25, 0.088, A.trim), { ...br(-0.12, 0.092, A.trim), col2: A.hide }, { ...br(-0.09, 0.094, A.hide), col2: A.belly }, { ...br(0.09, 0.094, A.belly), col2: A.hide }, { ...br(0.12, 0.092, A.hide), col2: A.trim }, br(0.25, 0.088, A.trim), br(0.27, 0.05, A.trim)], 10, { cap0: true, cap1: true });
+    return g;
+  }
+  function makeRibbon() {      /* Wick's own red, knotted at her neck once she is his */
+    const g = hkGfn(), w = { neck1: 1 };
+    const rg = (y, r) => ({ c: [0, y, 0.725 + (y - 1.62) * 0.4], u: [1, 0, 0], v: [0, 0.3, 0.954], ru: r, rv: r * 1.12, col: A.cloth, w });
+    hkLoft(g, [rg(1.615, 0.125), rg(1.63, 0.142), rg(1.675, 0.134), rg(1.69, 0.116)], 12, {});
+    hkSpike(g, [0.10, 1.65, 0.62], [0.5, -0.6, -1], 0.42, 0.05, 0.012, [0, -0.1, 0], A.cloth, [0.8, 0.25, 0.2], w, 4); hkSpike(g, [0.11, 1.65, 0.64], [0.9, -1, -0.5], 0.3, 0.045, 0.012, [0, -0.08, 0], A.cloth, [0.8, 0.25, 0.2], w, 4);
+    return g;
+  }
+  const hkGfn = hkG;
+  const idx = {}, bones = {}, list = []; for (const n of names) { const b = new THREE.Bone(); b.name = n; idx[n] = list.length; bones[n] = b; list.push(b); }
+  for (const n of names) { const [p, x, y, z] = REST[n], q = p ? REST[p] : null; bones[n].position.set(x - (q ? q[1] : 0), y - (q ? q[2] : 0), z - (q ? q[3] : 0)); if (p) bones[p].add(bones[n]); }
+  const G = new THREE.Group(), body = new THREE.Group(); G.add(body); body.add(bones.root); scene.add(G); G.updateMatrixWorld(true);
+  const skel = new THREE.Skeleton(list, names.map(n => new THREE.Matrix4().makeTranslation(-REST[n][1], -REST[n][2], -REST[n][3])));
+  const skin = (ge, m) => { const k = new THREE.SkinnedMesh(ge, m); k.frustumCulled = false; k.userData.lensOff = true; body.add(k); k.bind(skel, new THREE.Matrix4()); return k; };
+  const geo = hkFinish(make(), idx), hide = skin(geo, HK_MAT), line = skin(geo, HK_LINE), rgeo = hkFinish(makeRibbon(), idx), rib = skin(rgeo, HK_MAT);
+  const shadow = blobShadow(0.8); scene.add(shadow);
+  const SC = 1.14; body.scale.setScalar(SC); G.visible = false; shadow.visible = false;
+  Object.assign(MT, { g: G, bones, hide, line, rib, scale: SC });
+  if (typeof lensBlocker === 'function' && LENS.on) lensBlocker(add => { if (G.visible && !MT.riding) add(MT.x, MT.y + 1.1, MT.z, 0.55); });
+
+  /* ───────── Wick in the saddle ───────── */
+  const RIDE = hkPose('mtRide', { torso: [0.16, 0, 0], chest: [0.06, 0, 0], head: [-0.16, 0, 0], shL: [-0.95, 0, 0.30], elL: [-0.55, 0, 0], shR: [-0.95, 0, -0.30], elR: [-0.55, 0, 0],
+    hipL: [-1.05, 0, -0.72], kneeL: [1.25, 0, 0], footL: [0.25, 0, 0], hipR: [-1.05, 0, 0.72], kneeR: [1.25, 0, 0], footR: [0.25, 0, 0] });
+  HK.states.mtRide = (ch, c, o) => { o.set(RIDE); const I = HK_I, k = c.g || 0, b = c.bob || 0;
+    o[I.torso] += 0.16 * k + b * 0.10 - (c.rear || 0) * 0.10; o[I.chest] += 0.10 * k + b * 0.06; o[I.head] -= 0.30 * k + b * 0.08; o[I.shL] -= 0.2 * k - b * 0.1; o[I.shR] -= 0.2 * k - b * 0.1; o[I.elL] -= b * 0.15; o[I.elR] -= b * 0.15;
+    o[I.torso + 2] -= (c.lean || 0) * 0.5; o[I.head + 2] += (c.lean || 0) * 0.4; o[I.kneeL] += b * 0.12; o[I.kneeR] += b * 0.12; if (c.air) { o[I.torso] += 0.2; o[I.hipL] += 0.25; o[I.hipR] += 0.25; } };
+  HK.fades.mtRide = 0.14;
+
+  /* ───────── the mover: one body of rules for the ridden bird and the bird that follows ───────── */
+  const angD = (a, b) => { let d = (a - b) % TAU; if (d > Math.PI) d -= TAU; if (d < -Math.PI) d += TAU; return d; };
+  const noGo = (x, z) => x < WEST || x > FW.x1 - 4 || z < FW.z0 + 3 || z > FW.z1 - 3 || Math.hypot(x - H3.x, z - H3.z) < H3.r + 5 || !!roomAt(x, z);
+  function blocked(px, pz) { if (noGo(px, pz) || worldSolidAt(px, pz) || wet(px, pz)) return true; const fy = MT.y + 0.2, c = collide(px, pz, 0.5, fy); if (Math.hypot(c[0] - px, c[1] - pz) > 0.05) return true; const s = supportYAt(px, pz, fy); return s > MT.y + 0.85 || s < MT.y - 3; }
+  const wet = (x, z) => typeof flooded === 'function' && flooded() && waterDepthAt(x, z) > 0.8;      /* after the flood the Silverrun runs again: she wades to her hocks and no deeper */
+  function mtStep(wh, has, target, jump, jumpHeld) {
+    const M = MT, sp01 = clamp(M.spd / M.GAL, 0, 1); let d = has ? angD(wh, M.heading) : 0;
+    if (has && Math.abs(d) > 2.2 && M.spd > 6.5 && !M.air && M.skid <= 0) { M.skid = 0.5; SFX.scuff(); burst(psDust, M.x + Math.sin(M.heading) * 0.8, M.y + 0.1, M.z + Math.cos(M.heading) * 0.8, 14, 2.6, 1.0, 0.5); rumble({ duration: 80, strong: 0.2, weak: 0.3 }, 'mtSkid'); }
+    if (M.skid > 0) { M.skid -= DT; target = 0; if (M.spd < 1.2) M.skid = 0; }
+    /* whiskers: a trunk or a rock ahead bends her line before she meets it */
+    let avoid = 0;
+    if (M.spd > 1.2 && !M.air) { const L = 1.6 + M.spd * 0.30, h = M.heading; let hit = [9, 9, 9];
+      for (let r = 0; r < 3; r++) { const a = h + (r - 1) * 0.34; for (let q = 1; q <= 3; q++) { const dd = L * q / 3 * (r === 1 ? 1 : 0.85); if (blocked(M.x + Math.sin(a) * dd, M.z + Math.cos(a) * dd)) { hit[r] = q; break; } } }
+      if (hit[1] < 9) { if (!M.avoidWas) M.side = hit[2] < hit[0] ? -1 : hit[0] < hit[2] ? 1 : d > 0.05 ? 1 : d < -0.05 ? -1 : M.side; avoid = M.side * (hit[1] === 1 ? 1.9 : 1.2); if (hit[0] < 3 && hit[2] < 3 && hit[1] === 1) target = Math.min(target, 3.5); }
+      else if (hit[0] < 3 && hit[2] === 9) avoid = 0.7; else if (hit[2] < 3 && hit[0] === 9) avoid = -0.7;
+      M.avoidWas = avoid !== 0; if (avoid) T.avoid = (T.avoid || 0) + 1; }
+    const maxTurn = (M.air ? 0.3 : 1) * lerp(4.4, 1.5, sp01) * (M.skid > 0 ? 1.6 : 1);
+    const want = clamp(d * 5.5, -maxTurn, maxTurn) + avoid * lerp(2.6, 1.5, sp01);
+    M.turn += (want - M.turn) * Math.min(1, DT * (M.air ? 3 : 10)); M.heading = (M.heading + M.turn * DT) % TAU;
+    const fx = Math.sin(M.heading), fz = Math.cos(M.heading), g0 = M.y;
+    if (!M.air) {
+      const slope = (groundH(M.x + fx * 1.6, M.z + fz * 1.6) - g0) / 1.6; if (slope > 0.32) target *= 1 - clamp((slope - 0.32) * 1.4, 0, 0.72);
+      if (M.spd > 0.3 || target > 0) { const L = 1.3 + M.spd * 0.2, ax = M.x + fx * L, az = M.z + fz * L; if (g0 - supportYAt(ax, az, g0) > 2.6 || wet(ax, az) || noGo(ax, az)) { if (M.balk <= 0 && M.spd > 2) { N.balks++; SFX.scuff(); burst(psDust, M.x + fx * 0.7, M.y + 0.1, M.z + fz * 0.7, 10, 2, 0.9, 0.45); } M.balk = 0.5; target = 0; M.spd = Math.max(0, M.spd - 34 * DT); } }
+      const acc = target > M.spd ? (M.spd < M.TROT ? 12 : 7) : (M.skid > 0 ? 24 : has ? 9 : 11);
+      M.spd += clamp(target - M.spd, -acc * DT, acc * DT);
+    }
+    if (M.balk > 0) M.balk -= DT;
+    const want2 = M.spd * DT, nx = M.x + fx * want2, nz = M.z + fz * want2;
+    if (want2 > 0.0005) {
+      const c = collide(nx, nz, 0.5, M.y), r = resolveSolid(M.x, M.z, c[0], c[1]); let mx = r[0], mz = r[1];
+      if (!M.air && supportYAt(mx, mz, M.y) > M.y + 0.8) { mx = M.x; mz = M.z; }
+      if (noGo(mx, mz) && !noGo(M.x, M.z)) { mx = M.x; mz = M.z; }
+      const moved = Math.hypot(mx - M.x, mz - M.z);
+      if (moved < want2 * 0.55) { M.spd *= 0.9; M.stuckT += DT; if (M.stuckT > 0.25) M.heading += M.side * 2.6 * DT; } else M.stuckT = Math.max(0, M.stuckT - DT * 2);
+      M.x = mx; M.z = mz;
+    } else M.stuckT = Math.max(0, M.stuckT - DT);
+    /* the leap */
+    const sup = supportYAt(M.x, M.z, M.y);
+    if (M.air) { M.vy -= 22 * DT * (M.vy > 0 && !jumpHeld ? 1.9 : 1); M.y += M.vy * DT;
+      if (M.vy <= 0 && M.y <= sup) { M.y = sup; M.air = false; M.land = 1; const hard = M.vy < -8; M.vy = 0; SFX.land(hard); burst(psDust, M.x, M.y + 0.08, M.z, hard ? 16 : 10, 2.2, 0.9, 0.45); if (M.riding) rumble({ duration: 60, strong: 0.3, weak: 0.2 }, 'mtLand'); } }
+    else if (M.y > sup + 0.45) { M.air = true; M.vy = 0; }
+    else { M.y = sup; if (jump) { M.air = true; M.vy = 7.6; N.jumps++; SFX.jump(); burst(psDust, M.x, M.y + 0.08, M.z, 8, 1.8, 0.8, 0.4); } }
+    if (M.land > 0) M.land = Math.max(0, M.land - DT * 3.2);
+    /* footfalls: two to a stride, heard and seen */
+    if (!M.air && M.spd > 0.6) { const f = lerp(1.15, 2.45, clamp(M.spd / M.GAL, 0, 1)), p0 = M.ph; M.ph += DT * TAU * f;
+      if (Math.floor(p0 / Math.PI) !== Math.floor(M.ph / Math.PI)) { N.steps++; const sd = Math.floor(M.ph / Math.PI) % 2 ? 1 : -1, gal = M.spd > 9.5;
+        if (G.visible && Math.hypot(P.x - M.x, P.z - M.z) < 30) { SFX.step(false); if (gal && AC) noiseBurst(AC.currentTime, 0.07, 0.035, 140, 60, 0.9, 'lowpass'); if (M.spd > 4) burst(psDust, M.x + fz * sd * 0.18 - fx * 0.3, M.y + 0.06, M.z - fx * sd * 0.18 - fz * 0.3, gal ? 5 : 2, gal ? 1.6 : 1.0, 0.7, gal ? 0.42 : 0.3); } } }
+    M.lean += (clamp(-M.turn * M.spd * 0.05, -0.42, 0.42) - M.lean) * Math.min(1, DT * 7);
+  }
+  function inForest() { return P.x > 150 && P.x < FW.x1 + 40 && P.z > FW.z0 - 20 && P.z < FW.z1 + 20 && !roomAt(P.x, P.z); }
+  function place(x, z) { MT.x = x; MT.z = z; MT.y = supportYAt(x, z, groundH(x, z) + 0.5); MT.spd = 0; MT.air = false; MT.vy = 0; MT.turn = 0; MT.stuckT = 0; }
+  function say(t, ms) { if (simTick - MT.lineAt < 240) return; MT.lineAt = simTick; showCaption(t, ms || 4200); }
+  function keysLine() { const d = typeof CN !== 'undefined' ? CN.dev : 'kbd'; return d === 'touch' ? 'PUSH THE STICK FAR to gallop · JUMP leaps · ROLL gets down' : d === 'pad' ? '○ gallop · □ leap · R1 gets down · △ calls her' : 'SHIFT gallop · SPACE leap · Q gets down · L calls her'; }
+  function whistle() { if (!AC) return; const t = AC.currentTime; tone(1500, t, 0.16, 0.045, 'sine', null, 2100); tone(2000, t + 0.19, 0.24, 0.045, 'sine', null, 1500); }
+  function answer() { if (!AC) return; const t = AC.currentTime + 0.55; tone(820, t, 0.09, 0.04, 'triangle', null, 1250); tone(1050, t + 0.12, 0.12, 0.04, 'triangle', null, 760); }
+  mtMount = function (quiet) {
+    if (MT.off || MT.riding || !MT.owned) return false;
+    MT.riding = true; MT.come = 0; MT.spd = Math.min(MT.spd, 2); N.mounts++; P.vx = P.vz = 0; P.st = 'idle'; PF.atkAt = PF.jumpAt = PF.dodgeAt = -99; PF.dodge = 0; LOCK.t = null; MT.fromX = P.x; MT.fromZ = P.z; MT.fromY = P.fy;
+    if (!quiet) { SFX.jump(); answer(); if (!SAVE.mt.t) { SAVE.mt.t = 1; storeSave(); ft2Teach(keysLine(), () => MT.T.far > 60, 14); } }
+    return true;
+  };
+  mtDismount = function (why) {
+    if (!MT.riding) return false;
+    const h = MT.heading, cx = camera.position.x - MT.x, cz = camera.position.z - MT.z, rx = Math.cos(h), rz = -Math.sin(h), s0 = cx * rx + cz * rz >= 0 ? 1 : -1; let px = MT.x, pz = MT.z;
+    for (const s of [s0, -s0]) { const x = MT.x + rx * 1.25 * s, z = MT.z + rz * 1.25 * s, c = collide(x, z, 0.42, MT.y); if (!worldSolidAt(c[0], c[1]) && Math.hypot(c[0] - x, c[1] - z) < 0.5 && Math.abs(supportYAt(c[0], c[1], MT.y) - MT.y) < 1.2) { px = c[0]; pz = c[1]; break; } }
+    MT.riding = false; N.dismounts++; T.why = why || 'roll'; P.x = px; P.z = pz; P.fy = Math.max(supportYAt(px, pz, MT.y + 0.3), MT.air ? MT.y : -1e9); P.air = MT.air; P.jvy = 0; P.vx = P.vz = 0; P.st = 'idle'; P.heading = h; PF.x = px; PF.z = pz; PF.stepOff = 0;
+    MT.spd *= 0.4; MT.wait = 2.5; if (SAVE && SAVE.mt) { SAVE.mt.x = Math.round(MT.x); SAVE.mt.z = Math.round(MT.z); }
+    return true;
+  };
+  mtCall = function () {
+    if (MT.off || !MT.owned || MT.riding || !inForest()) return false;
+    N.calls++; whistle(); answer(); const d = Math.hypot(P.x - MT.x, P.z - MT.z);
+    if (d > 42 || !G.visible) { const a0 = CAM.yaw; for (let i = 0; i < 12; i++) { const a = a0 + (i % 2 ? 1 : -1) * Math.ceil(i / 2) * 0.5, x = P.x + Math.sin(a) * 30, z = P.z + Math.cos(a) * 30; if (!blocked(x, z) && !wet(x, z)) { place(x, z); MT.heading = Math.atan2(P.x - x, P.z - z); break; } if (i === 11) place(P.x + 2, P.z + 2); } }
+    MT.come = 20; MT.wait = 0; return true;
+  };
+  /* riding is a body-driver: the base tickPlayer still stamps the presses, runs the lock and the clocks; only the legs are hers */
+  const body0 = tickPlayerBody;
+  tickPlayerBody = function () {
+    if (!MT.riding) return body0();
+    const M = MT;
+    if (P.st === 'hit') { mtDismount('thrown'); M.spd *= 0.3; return body0(); }
+    if (noGo(M.x, M.z) && Math.hypot(M.x - H3.x, M.z - H3.z) < H3.r + 5) { mtDismount('arena'); say('She will go no nearer the basin.'); return body0(); }
+    if (roomAt(P.x, P.z) || P.sailing) { mtDismount('door'); return body0(); }
+    LOCK.t = null;
+    let has = false, wh = M.heading, mag = 0;
+    if (IN.mx || IN.my) { const cy = CAM.yaw, wx = -IN.my * -Math.sin(cy) + IN.mx * Math.cos(cy), wz = -IN.my * -Math.cos(cy) + IN.mx * -Math.sin(cy); mag = Math.min(1, Math.hypot(wx, wz)); if (mag > 0.12) { has = true; wh = Math.atan2(wx, wz); } }
+    const target = !has ? 0 : IN.sprintHeld ? M.GAL : mag < 0.5 ? 3.2 : M.TROT * Math.min(1, mag * 1.1);
+    const jump = simTick - PF.jumpAt <= FEEL.jumpBuf && !M.air; if (jump) PF.jumpAt = -99;
+    mtStep(wh, has, target, jump, IN.jumpHeld);
+    if (M.x < WEST + 6 && has && Math.sin(wh) < -0.3) say('She plants her feet. A shadefan will not leave the trees.'); else if (M.balk > 0.45 && wet(M.x + Math.sin(M.heading) * 3, M.z + Math.cos(M.heading) * 3)) say('She will wade to her hocks and no deeper.');
+    P.x = M.x; P.z = M.z; P.fy = M.y; P.heading = M.heading; P.vx = Math.sin(M.heading) * M.spd; P.vz = Math.cos(M.heading) * M.spd; P.air = false; P.jvy = 0; P.st = 'idle'; P.sprint = false; PF.dodge = 0; PF.groundAt = simTick;
+    T.far = (T.far || 0) + M.spd * DT;
+    /* sun and shade are the same law in the saddle: her fan is shade while it is up (walk, trot, standing), and lies flat at the gallop */
+    const sh = inShadeAt(P.x, P.z); P.prevShade = P.shade; P.shade = sh; if (!sh) P.everSun = true;
+    if (sh && P.hearts < P.maxHearts && M.spd < 4 && simTick - FT.fightAt >= diffNow().calm) { P.healT++; if (P.healT >= 240) { P.healT = 0; P.hearts++; P.healTicks++; SFX.heal(); burst(psSparkle, P.x, P.fy + 2.0, P.z, 12, 0.9, 1.3, 0.9); } } else if (!sh) P.healT = 0;
+    if (IN.pulse && P.sword) doPulse0();
+    /* getting down: the roll press; the sword press vaults him off and the swing (or the talk, or the chest) happens on the ground next tick */
+    if (simTick - PF.dodgeAt <= 2) { PF.dodgeAt = -99; mtDismount('roll'); SFX.land(false); }
+    else if (simTick - PF.atkAt <= 1 && !M.air) { mtDismount('sword'); PF.atkAt = simTick; MT.noRide = simTick + 50; }
+  };
+  const is0 = inShadeAt; inShadeAt = function (x, z) { if (MT.riding && MT.fan > 0.6 && Math.abs(x - MT.x) < 1.2 && Math.abs(z - MT.z) < 1.2) return true; return is0(x, z); };
+  let doPulse0 = doPulse; { const dp = doPulse; doPulse0 = dp; doPulse = function () { dp.apply(this, arguments); if (MT.owned && !MT.riding && state === 'play' && inForest() && Math.hypot(P.x - MT.x, P.z - MT.z) > 5) mtCall(); }; }
+  const ci = currentInteract; currentInteract = function () {
+    const c = ci(); if (c || MT.riding || !G.visible || !P || P.air || simTick < (MT.noRide || 0)) return c;
+    if (Math.hypot(P.x - MT.x, P.z - MT.z) < 3.1 && Math.abs(P.fy - MT.y) < 1.5 && !MT.air) return MT.owned ? { id: 'mtRide', label: '✕ RIDE' } : { id: 'mtMeet', label: '✕ OFFER YOUR HAND' };
+    return c;
+  };
+  const di = doInteract; doInteract = function (ctx) {
+    if (ctx.id === 'mtRide') { mtMount(); return; }
+    if (ctx.id === 'mtMeet') { if (!SAVE) return; SAVE.mt = { o: 1 }; MT.owned = true; MT.bow = 2.6; storeSave(); SFX.chime(0.75); answer(); MT.lineAt = -9999; say('She lowers her head to your hand, and the fan opens over you both.', 5200); burst(psSparkle, MT.x, MT.y + 2.2, MT.z, 14, 0.9, 1.2, 0.9); return; }
+    return di(ctx);
+  };
+  /* on her own: she waits at the camp until met; after that she follows at a distance and comes at a call */
+  function mtTick() {
+    const M = MT; M.owned = !!(SAVE && SAVE.mt && SAVE.mt.o);
+    if (state !== 'play') return;
+    const inF = inForest(); if (!inF && M.riding) mtDismount('edge');
+    if (!M.placed) { M.placed = true; if (M.owned && SAVE.mt.x) { place(SAVE.mt.x, SAVE.mt.z); if (blocked(M.x, M.z)) place(CAMP.x, CAMP.z); } else place(CAMP.x, CAMP.z); }
+    const d = Math.hypot(P.x - M.x, P.z - M.z); T.d = +d.toFixed(1);
+    G.visible = inF && d < 190 && !(typeof FREECAM !== 'undefined' && false);
+    if (M.riding || !G.visible) return;
+    if (!M.owned) { if (d < 9 && !M.met) { M.met = 1; MT.lineAt = -9999; say('A shadefan, left when the charcoal burners went. She has stood in her own shade a long time.', 6000); answer(); } mtStep(M.heading, false, 0, false, false); return; }
+    if (M.wait > 0) M.wait -= DT;
+    if (d > 75) { M.come = Math.max(M.come, 8); const a = CAM.yaw + 0.5, x = P.x + Math.sin(a) * 34, z = P.z + Math.cos(a) * 34; if (!blocked(x, z)) { place(x, z); M.heading = Math.atan2(P.x - x, P.z - z); } }
+    if (M.come > 0) M.come -= DT;
+    const stop = M.come > 0 ? 2.4 : 4.2, go = M.come > 0 ? d > stop : (M.wait <= 0 && d > (M.spd > 0.5 ? stop : 11));
+    if (go && !noGo(P.x, P.z) && (M.come > 0 || simTick - FT.fightAt > 240)) mtStep(Math.atan2(P.x - M.x, P.z - M.z), true, d > 16 ? M.GAL : d > 7 ? M.TROT + 2 : 3.4, M.stuckT > 0.7 && !M.air, true);
+    else { mtStep(M.heading, false, 0, false, false); if (d <= stop) M.come = 0; }
+    if (M.stuckT > 2.5 && d > 20) { M.stuckT = 0; M.come = Math.max(M.come, 6); const a = CAM.yaw, x = P.x + Math.sin(a) * 22, z = P.z + Math.cos(a) * 22; if (!blocked(x, z)) place(x, z); }
+  }
+  const tp = tickPlayer; tickPlayer = function () { tp(); mtTick(); };
+
+  /* ───────── the pose: gait, weight, breath, manners ───────── */
+  const cur = {}, tgt = {}; for (const n of names) { cur[n] = [0, 0, 0]; tgt[n] = [0, 0, 0]; }
+  let lookK = 0, yOff = 0, fanK = 1, strK = 0, wingK = 0, pitchK = 0, lastSpd = 0, accK = 0, tIdle = 0;
+  const _v = new THREE.Vector3();
+  function mtFrame(dt) {
+    const M = MT; rib.visible = M.owned;
+    shadow.visible = G.visible; if (!G.visible) return;
+    const Tm = performance.now() / 1000, t = tgt, sp = M.spd, s01 = clamp(sp / M.GAL, 0, 1), amp = clamp(sp / 2.2, 0, 1), run = hkSS(4.5, 11, sp), ph = M.ph;
+    for (const n of names) { const v = t[n]; v[0] = v[1] = v[2] = 0; }
+    accK += (clamp((sp - lastSpd) / Math.max(dt, 0.008) / 12, -1, 1) - accK) * Math.min(1, dt * 6); lastSpd = sp;
+    const air = M.air, up = air ? clamp(M.vy / 7.6, -1, 1) : 0, skid = M.skid > 0 || M.balk > 0.15 ? 1 : 0;
+    let Y = 0;
+    if (air) {      /* tuck, wings out: up on the rise, cupped on the fall */
+      for (const s of ['L', 'R']) { t['hp' + s][0] = -0.75 + up * 0.25; t['kn' + s][0] = 1.25 - up * 0.2; t['ak' + s][0] = -1.0 + up * 0.5; t['ft' + s][0] = 0.7; }
+      t.body[0] = -0.16 * up; t.neck1[0] = 0.25 - up * 0.1; t.head[0] = -0.2;
+    } else if (amp > 0.01) {
+      /* a bird's run: the thigh swings, the shank folds as the foot comes through, the toes reach. At the gallop the stride opens and she hangs between footfalls */
+      const leg = (s, f) => { const sn = Math.sin(f), w = Math.max(0, Math.cos(f)), Ah = 0.42 + run * 0.34; t['hp' + s][0] += -Ah * sn * amp; t['kn' + s][0] += (0.75 + run * 0.45) * w * amp + 0.12 * Math.max(0, -sn) * amp; t['ak' + s][0] += (-0.95 - run * 0.35) * w * amp + 0.30 * Math.max(0, sn) * amp; t['ft' + s][0] += (0.75 * w - 0.35 * Math.max(0, sn) + 0.25 * Math.max(0, -sn)) * amp; };
+      leg('L', ph); leg('R', ph + Math.PI);
+      const b2 = Math.sin(ph * 2 - 0.5); Y = amp * (-0.035 + b2 * (0.03 + run * 0.075));
+      t.body[0] += (0.05 + run * 0.20 + b2 * 0.03 * (1 + run)) * amp; t.body[1] += Math.sin(ph) * 0.05 * amp * (1 - run * 0.5); t.body[2] += Math.sin(ph) * 0.045 * amp;
+      /* the head keeps its own line: thrust at the walk, stretched low and level at the gallop */
+      const nod = Math.sin(ph * 2 + 0.9) * (1 - run) * 0.16 * amp; t.neck1[0] += (0.10 + run * 0.62) * amp + nod; t.neck2[0] += (run * 0.25) * amp - nod * 0.5; t.head[0] += (-0.15 - run * 1.02) * amp - nod * 0.6;
+      t.wgL[2] -= run * 0.10 + Math.max(0, b2) * 0.05 * run; t.wgR[2] += run * 0.10 + Math.max(0, b2) * 0.05 * run;
+    } else { tIdle += dt;
+      /* standing: breath, a shifted hip, a glance, the crest */
+      const br = Math.sin(Tm * 1.9); t.body[0] += br * 0.012; t.neck1[0] += br * 0.02; t.head[0] -= br * 0.02; Y = br * 0.006;
+      const sh = hkSS(0.55, 0.9, Math.sin(Tm * 0.23)); t.body[2] += sh * 0.035; t.hpL[2] -= sh * 0.035; t.hpR[2] -= sh * 0.035;
+      if (Math.sin(Tm * 0.41 + 1) > 0.93) { t.neck1[0] += 0.5; t.neck2[0] += 0.55; t.head[0] += 0.5; }       /* now and then she looks at the ground for something to eat */
+    }
+    if (skid && !air) { t.body[0] -= 0.30; for (const s of ['L', 'R']) { t['hp' + s][0] = -0.55; t['kn' + s][0] = 0.25; t['ak' + s][0] = -0.1; t['ft' + s][0] = 0.4; } t.neck1[0] -= 0.35; t.head[0] += 0.3; Y -= 0.10; }
+    if (M.land > 0) { const k = Math.sin(M.land * Math.PI) * 0.8; Y -= 0.20 * k; for (const s of ['L', 'R']) { t['hp' + s][0] -= 0.4 * k; t['kn' + s][0] += 0.8 * k; t['ak' + s][0] -= 0.75 * k; t['ft' + s][0] += 0.35 * k; } t.neck1[0] += 0.25 * k; }
+    t.body[0] += -accK * 0.12;
+    /* manners: she turns her head to him when he is near and on foot; a bow when they first meet */
+    let la = 0; if (!M.riding && sp < 1 && Math.hypot(P.x - M.x, P.z - M.z) < 10) { la = angD(Math.atan2(P.x - M.x, P.z - M.z), M.heading); la = Math.abs(la) > 2.6 ? 0 : clamp(la, -1.5, 1.5); }
+    if (M.riding && sp < 0.6 && Math.sin(Tm * 0.31) > 0.8) la = 1.9;                                              /* a look back at her rider */
+    lookK += (la - lookK) * Math.min(1, dt * 4.5); t.neck1[1] += lookK * 0.4; t.neck2[1] += lookK * 0.3; t.head[1] += lookK * 0.4; t.head[2] += Math.sin(Tm * 0.27) > 0.86 && sp < 1 ? 0.3 : 0;
+    if (M.bow > 0) { M.bow -= dt; const k = Math.sin(clamp(M.bow / 2.6, 0, 1) * Math.PI); t.neck1[0] += 0.9 * k; t.neck2[0] += 0.5 * k; t.head[0] += 0.3 * k; t.body[0] += 0.12 * k; }
+    const fl = Math.sin(Tm * 0.83) > 0.975 || Math.sin(Tm * 1.37 + 2) > 0.985 ? 1 : 0; t.cr[0] += -0.25 * s01 * 3 * 0.3 + fl * 0.7 + (M.balk > 0 ? 0.9 : 0) + (lookK ? 0.15 : 0); t.jaw[0] += M.balk > 0.2 || M.bow > 1.6 ? 0.3 : 0;
+    /* the fan: over the saddle as shade; flat behind at the gallop or in the air */
+    const wantFan = air || sp > 9 ? 0 : 1; fanK += (wantFan - fanK) * Math.min(1, dt * (wantFan ? 2.2 : 4.5)); M.fan = fanK;
+    const open = M.riding || !M.owned ? 1 : 0.35, sw = Math.sin(Tm * 1.3) * 0.03 + Math.sin(ph * 2) * 0.03 * amp;
+    t.fan0[0] = lerp(-1.38, 0.05 - 0.20 * open, fanK) + sw - accK * 0.1; t.fan1[0] = lerp(-0.12, 0.15 + 0.15 * open, fanK) + sw * 1.5; t.fan2[0] = lerp(-0.06 + Math.sin(Tm * 9) * 0.03 * s01, 0.15 + 1.30 * open, fanK) + sw * 2; t.fan0[2] = -M.lean * 0.5; t.fan1[2] = -M.lean * 0.4;
+    strK += ((fanK < 0.5 ? 1 : 0) - strK) * Math.min(1, dt * 4); bones.fan0.scale.set(lerp(1, 0.5, strK), 1, 1);
+    wingK += ((air ? 1 : skid ? 0.55 : 0) - wingK) * Math.min(1, dt * (air ? 16 : 7)); const flap = air ? up * 0.45 : 0;
+    t.wgL[2] -= wingK * (1.05 + flap); t.wgR[2] += wingK * (1.05 + flap); t.wgL[1] += wingK * 0.35; t.wgR[1] -= wingK * 0.35;
+    const k = 1 - Math.exp(-dt * (air ? 22 : amp > 0.2 ? 24 : 9));
+    for (const n of names) { const c = cur[n], v = t[n]; for (let i = 0; i < 3; i++) c[i] += (v[i] - c[i]) * k; bones[n].rotation.set(c[0], c[1], c[2]); }
+    yOff += (Y - yOff) * k; bones.root.position.y = yOff; pitchK = cur.body[0];
+    G.position.set(M.x, M.y, M.z); G.rotation.y = M.heading; body.rotation.z = M.lean;
+    const gy = groundH(M.x, M.z); shadow.position.set(M.x, gy + 0.05, M.z); const shr = clamp(1 - (M.y - gy) * 0.2, 0.55, 1); shadow.scale.set(shr * 1.25, 1, shr * 1.6); shadow.rotation.y = M.heading;
+    hide.visible = line.visible = !(CAM.mode === 'follow' && !M.riding && Math.hypot(camera.position.x - M.x, camera.position.z - M.z) < 0.9);
+  }
+  const aw = animateWick; animateWick = function (dtv, now) {
+    const M = MT;
+    if (M.riding && (state === 'cine' || state === 'dialog')) mtDismount('scene');
+    M.seatK += ((M.riding ? 1 : 0) - M.seatK) * Math.min(1, dtv * 9); if (!M.riding && M.seatK < 0.02) M.seatK = 0;
+    const b2 = Math.sin(M.ph * 2 - 0.5) * clamp(M.spd / 4, 0, 1);
+    if (M.riding) { HK.force = { state: 'mtRide', ctx: { g: hkSS(7, 12.5, M.spd), bob: b2, lean: M.lean, air: M.air, rear: M.skid > 0 || M.balk > 0.15 ? 1 : 0 } }; M.forced = true; }
+    else if (M.forced) { if (HK.force && HK.force.state === 'mtRide') HK.force = null; M.forced = false; }
+    aw(dtv, now);
+    mtFrame(Math.min(dtv, 0.05));
+    if (M.seatK > 0 && G.visible) {
+      G.updateMatrixWorld(true); bones.body.localToWorld(_v.set(0, 0.39, -0.08)); M.pel = clamp(wick.pelvis.position.y, 0.3, 1.1);
+      const r = wick.root, k = hkSS(0, 1, M.seatK), sx = _v.x, sy = _v.y - (M.pel || 0.52), sz = _v.z, gx = M.riding ? M.fromX : P.x, gz = M.riding ? M.fromZ : P.z, gyy = M.riding ? M.fromY : P.fy;
+      r.position.set(lerp(gx, sx, k), lerp(gyy, sy, k) + Math.sin(k * Math.PI) * 0.45, lerp(gz, sz, k)); r.rotation.y = M.heading; r.rotation.z = M.lean * k; r.rotation.x = pitchK * 0.5 * k; r.scale.set(1, 1, 1);
+      if (wick.hk && wick.hk.cloth && M.riding) { /* the scarf streams by itself: its sim reads the root */ }
+    }
+  };
+  /* ───────── the rig: wider, lower, behind her; speed opens the lens and the distance. It never looks at an enemy. ───────── */
+  const uc = updateCamera; updateCamera = function (dtv) {
+    const M = MT, on = M.riding && CAM.mode === 'follow' && state === 'play', s01 = clamp(M.spd / M.GAL, 0, 1);
+    M.camK += ((on ? 1 : 0) - M.camK) * Math.min(1, dtv * 2.6); M.camS = (M.camS || 0) + (s01 - (M.camS || 0)) * Math.min(1, dtv * 1.8);
+    if (on) {
+      if (CAM.stickAge > 0.7 && M.spd > 1.2) CAM.yaw = angLerp(CAM.yaw, M.heading + Math.PI, Math.min(1, dtv * (0.8 + 1.7 * s01)));
+      if (CAM.stickAge > 1.0) CAM.pitch += (0.24 + 0.08 * M.camS - CAM.pitch) * Math.min(1, dtv * 2.2);
+      M.camD += (4.0 + 0.9 * M.camS - M.camD) * Math.min(1, dtv * 2.5); CAM.dist = M.camD + 0.17;
+      const fy = P.fy; P.fy += 0.9; try { uc(dtv); } finally { P.fy = fy; }
+    } else { if (M.camK < 0.02) M.camD = 4.0; uc(dtv); }
+    if (M.camK > 0.01 || M.fovOwn) { M.fovOwn = M.camK > 0.01; const f = 66 + (M.fovOwn ? M.camK * (3 + 9 * M.camS) : 0); if (Math.abs(camera.fov - f) > 0.02) { camera.fov = f; camera.updateProjectionMatrix(); } }
+  };
+  /* ───────── touch: the buttons say what they do in the saddle ───────── */
+  let faceWas = null;
+  function faces() {
+    if (typeof TC === 'undefined' || !TC.btn || !TC.btn.roll) return; const r = MT.riding;
+    if (r === faceWas) return; faceWas = r;
+    for (const [k, name] of [['roll', 'GET DOWN'], ['jump', 'LEAP']]) { const B = TC.btn[k]; if (B && B.el.children[1]) B.el.children[1].textContent = r ? name : B.name; }
+    if (TC.btn.lock) TC.btn.lock.el.style.visibility = r ? 'hidden' : '';
+  }
+  window.__telemetryHooks.push(Tl => {
+    faces(); T.off = false; T.owned = MT.owned; T.riding = MT.riding; T.x = +MT.x.toFixed(2); T.z = +MT.z.toFixed(2); T.y = +MT.y.toFixed(2); T.heading = +MT.heading.toFixed(3); T.spd = +MT.spd.toFixed(2); T.air = MT.air; T.fan = +MT.fan.toFixed(2); T.stuck = +MT.stuckT.toFixed(2); T.vis = G.visible; T.shade = !!P.shade;
+    T.face = typeof TC !== 'undefined' && TC.btn && TC.btn.roll ? [TC.btn.roll.el.children[1].textContent, TC.btn.jump.el.children[1].textContent] : null; Tl.mount = T;
+    if (window.__fmDebug && !window.__fmDebug.mount) window.__fmDebug.mount = function (x, z) { if (!SAVE) return false; if (!SAVE.mt) SAVE.mt = { o: 1 }; SAVE.mt.o = 1; SAVE.mt.t = 1; MT.owned = true; MT.placed = true; if (x !== undefined) { P.x = x; P.z = z; P.fy = groundH(x, z); } place(P.x, P.z); MT.heading = P.heading; G.visible = true; return mtMount(true); };
   });
 })();
 </script>
