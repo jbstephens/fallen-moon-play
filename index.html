@@ -17726,7 +17726,8 @@ objectivePoint = function () {
        boat wondering why he could not board it, while the compass pointed
        at the drowned wreck 70m offshore and his real sailboat sat 100m up
        the beach, unmarked. The keel, the isles, the bell: boat first. */
-    const viaBoat = (tx, tz) => P.sailing ? { x: tx, z: tz } : { x: BOAT.x, z: BOAT.z };
+    /* out of her in the shallows of the very isle he was sent to: up the beach, not back aboard (cycle 34) */
+    const is = !LEGACY && !P.sailing && isleAt(P.x, P.z), viaBoat = (tx, tz) => P.sailing || (is && is === isleAt(tx, tz)) ? { x: tx, z: tz } : { x: BOAT.x, z: BOAT.z };
     if (QUEST.q === 7) return viaBoat(KEEL_SPOT.x, KEEL_SPOT.z);
     if (QUEST.q === 8) return { x: REFIT_BEACH.x, z: REFIT_BEACH.z };
     if (QUEST.q === 9) return SAVE.isleLandfall ? { x: WATCH_BELL.x, z: WATCH_BELL.z } : viaBoat(WATCHSTONE.x, WATCHSTONE.z);
@@ -25979,11 +25980,23 @@ function runNear(x, z) {
   const along = (x - s.x) * s.fx + (z - s.z) * s.fz;
   return { i: bi, s, off, dist: Math.hypot(x - s.x, z - s.z), along };
 }
+/* where the line folds, the nearest station's narrow side can miss water its neighbours' sheets are drawn over: at the mill
+   (651,369) he stood on the bed, under the surface, in a hole that answered no depth (B-91). The drawn strip between two
+   stations is asked before the answer is "dry". */
+function runFoldAt(x, z, i) {
+  for (let k = Math.max(0, i - 4); k <= Math.min(RUN.length - 2, i + 4); k++) {
+    const a = RUN[k], b = RUN[k + 1], ta = (x - a.x) * a.fx + (z - a.z) * a.fz, tb = (x - b.x) * b.fx + (z - b.z) * b.fz;
+    if (ta < 0 || tb > 0) continue;
+    const t = ta / ((ta - tb) || 1), off = lerp((x - a.x) * a.nx + (z - a.z) * a.nz, (x - b.x) * b.nx + (z - b.z) * b.nz, t);
+    if (off > -lerp(a.wl, b.wl, t) && off < lerp(a.wr, b.wr, t)) return lerp(a.y, b.y, t);
+  }
+  return null;
+}
 /* is this point inside the wetted channel, and how deep? */
 function riverSurfaceAt(x, z) {
   const r = runNear(x, z);
   const w = r.off < 0 ? r.s.wl : r.s.wr;
-  if (Math.abs(r.off) > w + 0.6) return null;
+  if (Math.abs(r.off) > w + 0.6) return LEGACY ? null : runFoldAt(x, z, r.i);
   /* RULE 4: the INTERPOLATED sheet height between stations — lerp by
      run-distance toward the neighbour the query leans at. The rendered
      sheet spans stations linearly, so a hull riding the QUANTIZED station
@@ -26313,6 +26326,7 @@ const RIV_BASE = new Float32Array(riverColA.array);
 /* the white water rides in the river's OWN mesh: on a 74-call riverbank
    every separate sheet of foam is a draw call the Pi cannot spare */
 function buildWhiteWater(md) {
+  if (!LEGACY) return;                            // cycle 35: the default tier's white water is RFL, below
   const C_FOAM_D = [0.80, 0.88, 0.90], C_FOAM_D2 = [0.66, 0.78, 0.83];
   for (let i = 2; i < RUN.length - 2; i++) {
     const s = RUN[i];
@@ -26434,6 +26448,40 @@ function fallsRadiusAt(t) { return lerp(108.5, 104.0, t); }
   window.__fallsRows = ROWS;
 })();
 const FALLS_BASE_COL = new Float32Array(fallsWaterColA.array);
+/* RFL — the default tier's white water (cycle 35). The quads above lay on the river like paving. The same riffles, wherever the surface drops, and the
+   spring head, as one mesh: lace and streaks drawn out along the stream and carried down it, thin at the banks and at each end. Hangs on riverMesh (its
+   visibility, its night colour) and opens with the flood front. */
+const RFL = { mesh: null, spans: 0 };
+if (!LEGACY) (function () {
+  const pos = [], aF = [], aI = [], tri = (A, B, C) => { for (const v of [A, B, C]) { pos.push(...v.p); aF.push(...v.f); aI.push(v.i); } }, N = 8;
+  const drop = i => i < 2 || i > RUN.length - 3 ? 0 : clamp(-(RUN[i + 2].y - RUN[i - 2].y) / (RUN_STEP * 4) / 0.075, 0, 1), K = RUN.map((s, i) => drop(i) > 0.46 ? 0.55 + 0.45 * drop(i) : 0);
+  const at = (i, k) => { const s = RUN[i], q = k / N * 2 - 1, u = q * 0.92 * (q < 0 ? s.wl : s.wr); return { p: [s.x + s.nx * u, s.y + 0.05, s.z + s.nz * u], f: [q, u, i * RUN_STEP, K[i]], i }; };
+  for (let i = 0; i < RUN.length - 1; i++) { if (!K[i] && !K[i + 1]) continue; RFL.spans++;
+    for (let k = 0; k < N; k++) { const A = at(i, k), B = at(i, k + 1), C = at(i + 1, k + 1), D = at(i + 1, k); tri(A, B, C); tri(A, C, D); } }
+  const h = RUN[RUN.length - 1], R = 7, M = 20, rim = a => ({ p: [h.x + Math.cos(a) * R, h.y + 0.09, h.z + Math.sin(a) * R], f: [1, Math.cos(a) * R, Math.sin(a) * R, 1], i: RUN.length }), mid = { p: [h.x, h.y + 0.12, h.z], f: [0, 0, 0, 1], i: RUN.length };
+  for (let k = 0; k < M; k++) tri(mid, rim((k + 1) / M * TAU), rim(k / M * TAU));
+  const g = new THREE.BufferGeometry(), U = { rfT: { value: 0 }, rfK: { value: 0 } };
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('rfF', new THREE.Float32BufferAttribute(aF, 4)); g.setAttribute('rfI', new THREE.Float32BufferAttribute(aI, 1));
+  const m = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide });
+  m.onBeforeCompile = sh => { Object.assign(sh.uniforms, U);
+    sh.vertexShader = 'attribute vec4 rfF; attribute float rfI; varying vec4 vRf; varying float vRi;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vRf = rfF; vRi = rfI;');
+    sh.fragmentShader = `uniform float rfT, rfK; varying vec4 vRf; varying float vRi;
+      float rfH(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+      float rfN(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(rfH(i), rfH(i + vec2(1.0, 0.0)), f.x), mix(rfH(i + vec2(0.0, 1.0)), rfH(i + vec2(1.0, 1.0)), f.x), f.y); }
+` + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+      { float head = step(${(RUN.length - 0.5).toFixed(1)}, vRi); vec2 q = vRf.yz; if (head > 0.5) q = vec2(atan(q.y, q.x) * 2.4, -length(q) * 1.6);
+        float s = q.y + rfT * 2.6, bend = rfN(vec2(q.x * 0.35, s * 0.12)) * 2.2;                                         // the stream carries it towards the harbour
+        float streak = rfN(vec2(q.x * 3.1 + bend * 1.6, s * 0.40)), vein = 1.0 - abs(2.0 * rfN(vec2(q.x * 1.9 + bend, s * 0.85 + 7.0)) - 1.0), fleck = rfN(vec2(q.x * 8.0 + bend, s * 3.2 + 3.0));
+        float patchy = rfN(vec2(q.x * 0.22 + 11.0, q.y * 0.10 + rfT * 0.05));                                            // where it breaks at all: this stays by its stones
+        float amt = vRf.w * (1.0 - smoothstep(0.45, 1.0, abs(vRf.x))) * smoothstep(0.22, 0.62, patchy + head * 0.5);
+        float lace = streak * 0.36 + vein * 0.38 + fleck * 0.26, th = 1.02 - amt * 0.40;
+        float thick = smoothstep(th, th + 0.07, lace), thin = smoothstep(th - 0.16, th + 0.02, lace) * 0.34;
+        diffuseColor.rgb *= mix(vec3(0.42, 0.60, 0.66), vec3(0.66, 0.77, 0.80), thick); diffuseColor.a = max(thick * 0.80, thin) * step(rfK, vRi); if (diffuseColor.a < 0.01) discard; }`); };
+  m.customProgramCacheKey = () => 'rfl35';
+  const o = RFL.mesh = new THREE.Mesh(g, m); o.name = 'riffles'; o.renderOrder = 3; o.frustumCulled = false; o.userData.lensOff = true;
+  o.onBeforeRender = () => { U.rfT.value = performance.now() / 1000 % 4096; U.rfK.value = riverMesh.geometry.drawRange.start / 48; m.color.copy(riverMesh.material.color); };   // 48: a span of the sheet, eight quads
+  riverMesh.add(o);
+})();
 const psMist = makePS(70, 0.9, 0xdff0f4, false, false);   // falls plume + bow spray
 
 /* ── the waterwheels turn, and the ferry floats ──
@@ -47015,14 +47063,14 @@ const CB_GLOW_FS = `varying vec2 vU; uniform float cbT, cbK, cbStar, cbRot; unif
 function cbGlow(tint, star) {
   const m = new THREE.Mesh(CB_HALO_GEO || (CB_HALO_GEO = new THREE.PlaneGeometry(1, 1)), new THREE.ShaderMaterial({ vertexShader: CB_GLOW_VS, fragmentShader: CB_GLOW_FS, transparent: true, depthWrite: false, premultipliedAlpha: true,
     uniforms: { cbT: CB.T, cbK: { value: 1 }, cbStar: { value: star ? 1 : 0 }, cbRot: { value: 0 }, cbSize: { value: 0.5 }, cbTint: { value: new THREE.Color(...tint) } } }));
-  m.frustumCulled = false; m.renderOrder = 4; return m;
+  m.frustumCulled = false; m.userData.spkOk = 1; m.renderOrder = 4; return m;
 }
 const CB_SUN = [1.0, 0.50, 0.12], CB_MOON = [0.08, 0.62, 0.95];
 function cbFireMesh(seed) {
   if (!CB_FIRE_GEO) CB_FIRE_GEO = cbFireGeo();
   const m = new THREE.Mesh(CB_FIRE_GEO, new THREE.ShaderMaterial({ vertexShader: CB_FIRE_VS, fragmentShader: CB_FIRE_FS, transparent: false,
     uniforms: { cbT: CB.T, cbSeed: { value: seed }, cbCool: { value: 0 }, cbFlare: { value: 0 }, cbFade: { value: 1 } } }));
-  m.frustumCulled = false; return m;
+  m.frustumCulled = false; m.userData.spkOk = 1; return m;
 }
 function cbDressImp(m) {
   const rig = cbRig(CB_IMP_REST);
@@ -54563,6 +54611,7 @@ if (ND.on) {
   .tcB .g circle { stroke: #bfeaff; stroke-width: 3.2; stroke-dasharray: 295; stroke-dashoffset: 295; }
   body.tc-play .tcB { opacity: 1; pointer-events: auto; } body.tc-play .tcB.dim { opacity: .34; }
   .tcB[data-k="pause"] { bottom: auto; top: calc(16px + env(safe-area-inset-top, 0px)); }
+  body.tc-play #cnCard.verb .s { max-width: min(520px, 44%); margin: 0 auto; line-height: 1.25; text-wrap: balance; text-shadow: 0 1px 8px rgba(6,8,16,.85); }   /* between the stick and the buttons, never under them */
   #tcStick { left: 0; top: 26%; width: 40%; bottom: 0; display: none; } body.tc-play #tcStick { display: block; }
   #tcRing, #tcKnob { position: absolute; border-radius: 50%; pointer-events: none; transform: translate(-50%, -50%); box-sizing: border-box; }
   #tcRing { width: 132px; height: 132px; border: 1.5px solid rgba(243,234,210,.40); background: rgba(9,11,20,.26); transition: opacity .3s ease; opacity: .55; } #tcRing.held { opacity: 1; }
@@ -54647,7 +54696,7 @@ if (!LEGACY) {
   window.__telemetryHooks.push(T => {
     T.touch = TC.T; TC.T.on = TC.was; TC.T.stick = Math.hypot(TC.stick.x, TC.stick.y); TC.T.run = TC.stick.run; if (!TC.was) return;
     /* the sword button is whatever the sword hand would do now */
-    const lab = T.prompt ? promptEl.textContent.replace(/^[^A-Z]*/, '').split(/[ —·]/)[0] : '', s = TC.btn.sword, full = CB.charge >= CB_FULL && P.atkN === 6;
+    const lab = T.prompt ? promptEl.textContent.replace(/^[^A-Z]*(?:(?:THE|SHE|COME) )?/, '').split(/[ —·]/)[0] : '', s = TC.btn.sword, full = CB.charge >= CB_FULL && P.atkN === 6;
     tcFace(s, lab && !full ? 'talk' : full && vbHas(1) ? 'arc' : 'sword', full ? 'LET GO' : lab.length > 1 && lab.length < 9 ? lab : 'SWORD'); s.el.classList.toggle('moon', full);
     const ck = P.st === 'atk' && P.atkN === 6 ? Math.min(1, CB.charge / CB_FULL) : 0; if (ck !== TC.ck) { TC.ck = ck; s.el.lastChild.firstChild.style.strokeDashoffset = 295 * (1 - ck); }
     const step = vbHas(2) && !P.sailing && !VB.stepUsed && (P.air || PF.dodge > 0); tcFace(TC.btn.roll, step ? 'step' : 'roll', step ? 'STEP' : 'ROLL'); TC.btn.roll.el.classList.toggle('moon', step);
@@ -56092,7 +56141,7 @@ function cxCloth(nu, nv, baseCol, seed, plain) {
   for (let v = 0; v <= nv; v++) for (let u = 0; u <= nu; u++) { const i = v * (nu + 1) + u; uv[i * 2] = u / nu; uv[i * 2 + 1] = v / nv;
     if (u < nu && v < nv) { const a = i, b = a + 1, c = a + nu + 1, d = c + 1; idx.push(a, b, d, a, d, c); } }
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.BufferAttribute(col, 3)); g.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); g.setIndex(idx);
-  const m = new THREE.Mesh(g, plain ? CXB.awnMat : CXB.clothMat); m.frustumCulled = false; m.layers.enable(1); m.userData.lensOff = true;
+  const m = new THREE.Mesh(g, plain ? CXB.awnMat : CXB.clothMat); m.frustumCulled = false; m.userData.spkOk = 1; m.layers.enable(1); m.userData.lensOff = true;
   return { m, grid: pos, pos, col, base: baseCol, nu, nv, plain: !!plain };
 }
 /* corners: T tack, C clew, H throat, K peak (each [x,y,z]); s set 0..1; fill 0..1; side ±1 (leeward); t time */
@@ -64533,6 +64582,32 @@ if (TIER.on) (function () {
       if (lastNow - dbgT > 500 && cnt) { dbgT = lastNow; shown = `${TIER.name} (${TIER.pick}, ${TIER.why})  scale ${TIER.scale.toFixed(2)}  ${canvas.width}x${canvas.height} of ${innerWidth}x${innerHeight}@${devicePixelRatio}\n${(1000 * cnt / acc).toFixed(0)} fps  frame ${(acc / cnt).toFixed(1)} ms  worst ${worst.toFixed(0)}  p90 ${G.p90.toFixed(1)}  script ${cpuMs.toFixed(1)}  every ${G.period.toFixed(0)}\ncalls ${TL.calls}  tris ${(TL.tris / 1000).toFixed(0)}k  msaa ${PN.msaa}  half ${TIER.half ? 'yes' : 'NO'}  steps ${TIER.T.steps}\n${G.say}`; dbg.textContent = shown; acc = cnt = worst = 0; } }
   });
 })();
+/* ── specks (cycle 35): from a kilometre off the game still drew the skiff's thimbles, the quay's gulls and the King's teeth, a third of the market's draw calls, none of it two pixels tall.
+   In the player's own view (and its shadow pass) a mesh over 250 m off is not drawn when it stands under SPK.px of the frame's height, or under SPK.far of it past 800 m.
+   Light that adds itself (lamps, glints) keeps down to a quarter of that. Instances and points are not asked. Most specks were `frustumCulled = false`: those that are rigid (vertices never rewritten) and not placed by a shader
+   of their own are marked `userData.spk` and asked for their size only, never for the frustum; `userData.spkOk` lets in one whose shader or cloth stays at home (wisp fire, sails). Nobody's `.visible` or layers are touched.
+     SPK.on = false puts all back · __fm.specks {on, n} */
+const SPK = { on: !LEGACY, px: 0.002, far: 0.005, n: 0, last: 0, keep: null };
+if (!LEGACY) (function () {
+  const draw = renderer.render, inView = THREE.Frustum.prototype.intersectsObject, c = new THREE.Vector3(); let live = false, tan2 = 1, tick = 0;
+  const rigid = g => { const a = g && g.attributes && g.attributes.position; return !!a && !a.isInterleavedBufferAttribute && a.version === 0; };
+  const mark = o => { if (o.frustumCulled || !o.isMesh || o.isInstancedMesh || o.isSkinnedMesh || !o.userData.spkOk && !rigid(o.geometry)) return; const m = o.material; if (!m || Array.isArray(m) || m.isShaderMaterial && !o.userData.spkOk) return;
+    if (!o.geometry.boundingSphere) o.geometry.computeBoundingSphere(); if (!(o.geometry.boundingSphere.radius > 0.01)) return; o.userData.spk = 1; o.frustumCulled = true; };
+  THREE.Frustum.prototype.intersectsObject = function (o) {
+    const own = o.userData.spk === 1; if (!own && !inView.call(this, o)) return false;
+    if (!live || own && !o.userData.spkOk && !rigid(o.geometry) || !o.isMesh || o.isInstancedMesh) return true;
+    const b = o.geometry.boundingSphere, m = o.material; if (!b || !(b.radius > 0.01)) return true;
+    const D = c.copy(b.center).applyMatrix4(o.matrixWorld).distanceTo(camera.position); if (D < 250) return true;
+    const h = b.radius * o.matrixWorld.getMaxScaleOnAxis() * 2 / (D * tan2), glow = m && !Array.isArray(m) && m.blending === THREE.AdditiveBlending;
+    if (h >= (D > 800 ? SPK.far : SPK.px) * (glow ? 0.25 : 1)) return true;
+    SPK.n++; if (SPK.keep) SPK.keep.add(o); return false;
+  };
+  renderer.render = function (sc, cam) {
+    live = SPK.on && sc === scene && cam === camera; if (live) { SPK.n = 0; if (tick++ % 240 === 0) scene.traverse(mark); tan2 = 2 * Math.tan(camera.fov * Math.PI / 360) / (camera.zoom || 1); }
+    try { return draw.apply(this, arguments); } finally { if (live) SPK.last = SPK.n; else if (cam === camera) SPK.last = 0; live = false; }
+  };
+  window.__telemetryHooks.push(T => { T.specks = { on: SPK.on, n: SPK.last }; });
+})();
 </script>
 <script>
 /* ═══════════════════ r56 — THE SILVERRUN ROAD (cycle 27) ═══════════════════
@@ -64889,6 +64964,7 @@ if (!LEGACY && typeof HK_MAT !== 'undefined' && HK_MAT && QS.get('mount') !== '0
       if (!STAG.defeated && Math.hypot(x - K_ARENA.x, z - K_ARENA.z) < K_ARENA.r + 2) return 'court';
     }
     if (Math.hypot(x - CEDAR.x, z - CEDAR.z) < CEDAR.r1 + 0.5) return 'cedar';
+    if (Math.hypot(x - TOWER.x, z - TOWER.z) < 13 && supportYAt(x, z, 999) - groundH(x, z) > 0.8) return 'deck';      // the fire tower's treads: she went up them to the top (B-92)
     if (typeof MK !== 'undefined' && MK.live && MK.deckY(x, z) > groundH(x, z) + 0.5) return 'deck';
     return null;
   }
@@ -65008,7 +65084,7 @@ if (!LEGACY && typeof HK_MAT !== 'undefined' && HK_MAT && QS.get('mount') !== '0
     const jump = simTick - PF.jumpAt <= FEEL.jumpBuf && !M.air; if (jump) PF.jumpAt = -99;
     mtStep(wh, has, target, jump, IN.jumpHeld);
     /* she will not go in: a line, and if he keeps pushing she lets him down at the door */
-    if (M.stop && has && SAYS[M.stop]) { say(SAYS[M.stop]); const door = M.stop !== 'water' && M.stop !== 'drop' && M.stop !== 'sea'; M.push = door && M.spd < 2.5 ? M.push + DT : 0; if (M.push > 0.55) { mtDismount(M.stop); SFX.land(false); return; } } else M.push = Math.max(0, M.push - DT);
+    if (M.stop && has && SAYS[M.stop]) { say(SAYS[M.stop]); const open = M.stop === 'drop' || M.stop === 'sea', door = !open; M.push = door && M.spd < 2.5 ? M.push + DT : 0; if (M.push > (M.stop === 'water' ? 1.8 : 0.55)) { mtDismount(M.stop); SFX.land(false); return; } } else M.push = Math.max(0, M.push - DT);
     P.x = M.x; P.z = M.z; P.fy = M.y; P.heading = M.heading; P.vx = Math.sin(M.heading) * M.spd; P.vz = Math.cos(M.heading) * M.spd; P.air = false; P.jvy = 0; P.st = 'idle'; P.sprint = false; PF.dodge = 0; PF.groundAt = simTick;
     T.far = (T.far || 0) + M.spd * DT; T.top = Math.max(T.top || 0, M.spd);
     /* sun and shade are the same law in the saddle: her fan is shade while it is up (walk, trot, standing), and lies flat at the gallop */
@@ -65665,9 +65741,13 @@ if (WN.on) {
     if (c.cb && c.cb.mesh && c.cb.mesh.material.color) c.cb.mesh.material.color.setRGB(0.75, 1.25, 2.1);
     cr.halo = cbGlow([0.55, 0.85, 1.3], true); cr.halo.material.uniforms.cbSize.value = 1.5; cr.halo.visible = false; scene.add(cr.halo); return cr; });
   const gbSit = () => { GB.sat = true; GB.list.forEach((c, i) => { c.dead = false; c.cured = false; c.cureT = 0; c.hp = 4; c.st = 'patrol'; c.t = i * 2; c.x = c.sx; c.z = c.sz; c.flip = 0; c.done = false; }); };
-  { const tc = tickCrab; tickCrab = function (cr) { if (cr.wnG) { if (!GB.sat || !pending() && !cr.cured && !(QY.wonAt && simTick - QY.wonAt < 3600) || cr.done && !cr.cured) { cr.dead = true; return; } } return tc.apply(this, arguments); };
+  { const tc = tickCrab; tickCrab = function (cr) { if (cr.wnG) { if (!GB.sat || !pending() && !cr.cured && !(QY.wonAt && simTick - QY.wonAt < 3600) || cr.done && !cr.cured) { cr.dead = true; return; }
+      /* cycle 35: the sword slides off them and they never let up, so the lesson beside them was a beating (eight faints in a row in the clean run). While the lamps wait, a glassback
+         walks its beat and starts on nobody; strike it and it answers for four seconds. */
+      if (pending() && !cr.flip && cr.st === 'patrol' && !(cr.wnMad > simTick)) { const t0 = cr.t, r = tc.apply(this, arguments); if (!cr.flip && cr.st !== 'patrol') { cr.st = 'patrol'; cr.t = t0 + 1; } return r; } }
+    return tc.apply(this, arguments); };
     const hc = ftHitCrab; ftHitCrab = function (cr) {
-      if (cr.wnG && !cr.flip) { const y = groundH(cr.x, cr.z), dx = P.x - cr.x, dz = P.z - cr.z, d = Math.hypot(dx, dz) || 1, X = cr.x + dx / d * 0.8, Z = cr.z + dz / d * 0.8; GB.rings++; FT.blocks++; ftImpact('clink', X, y + 0.8, Z); cbFlash(X, y + 0.9, Z, 1.0, 0, 0.16); burst(psSparkle, X, y + 0.9, Z, 12, 3, 1.8, 0.5); ftRebound(cr.x, cr.z, 5.5);
+      if (cr.wnG && !cr.flip) { const y = groundH(cr.x, cr.z), dx = P.x - cr.x, dz = P.z - cr.z, d = Math.hypot(dx, dz) || 1, X = cr.x + dx / d * 0.8, Z = cr.z + dz / d * 0.8; GB.rings++; cr.wnMad = simTick + 240; FT.blocks++; ftImpact('clink', X, y + 0.8, Z); cbFlash(X, y + 0.9, Z, 1.0, 0, 0.16); burst(psSparkle, X, y + 0.9, Z, 12, 3, 1.8, 0.5); ftRebound(cr.x, cr.z, 5.5);
         if (GB.rings >= 2) once('wnRing', 'A glassback. Its shell is a mirror: the blade sees itself and slides off. Nothing opens it from above.', null, 5); return; }
       return hc.apply(this, arguments); };
     const rl = respawnLeftBehind; respawnLeftBehind = function () { rl(); for (const c of GB.list) if (c.done || !GB.sat || !pending()) c.dead = true; }; }
@@ -65779,7 +65859,7 @@ if (!LEGACY && QS.get('rim') !== '0') (function () {
   RIM.inside = (x, z) => RIM.edge(x, z).d > -1.6;
 
   /* ═══════════ 1. THE STEP ═══════════ */
-  const _r = [0, 0]; let TAN = 0, tanFor = 0; const E = 0.4;
+  const _r = [0, 0]; let TAN = Math.tan(RIM.SLOPE * Math.PI / 180), tanFor = RIM.SLOPE;      /* set from the first tick: at 0 until his first step on common ground, the slide was off in every gate that began inside the mountain, and on for every player */ const E = 0.4;
   const grade = (x, z) => { const gx = (groundH(x + E, z) - groundH(x - E, z)) / (2 * E), gz = (groundH(x, z + E) - groundH(x, z - E)) / (2 * E); _g.x = gx; _g.z = gz; _g.s = Math.hypot(gx, gz); return _g; }, _g = { x: 0, z: 0, s: 0 };
   /* places whose walls are their own: the caves in the mountain (a waterfall's lip and cut steps, all closed by solids), the foundry, the kiln's ring */
   const off = (x, z) => (Math.hypot(x - 1330, z - 595) < 70) /* the market's hulk: its gangway is a deck's own stair (market.gate) */ || (x > 1912 && x < 2086 && z > 1166 && z < 1346) || (x > 300 && z < -40) || (x < -1100 && (inFoundryAt(x, z) || Math.hypot(x - OB_KILN.x, z - OB_KILN.z) < 34)) || (typeof roomAt === 'function' && roomAt(x, z));
@@ -65854,7 +65934,8 @@ startTurn(nx, nz, id);
     } else _tp();
     /* on ground that will not hold him */
     if (!P.air && P.st !== 'hit' && !(typeof WN !== 'undefined' && WN.g) && !free() && state === 'play' && !(typeof MT !== 'undefined' && MT.riding)) { const h = groundH(P.x, P.z);
-      if (P.fy < h + 0.12) { const g = grade(P.x, P.z); if (g.s > TAN && TAN) { const ux = g.x / g.s, uz = g.z / g.s;
+      if (P.fy < h + 0.12 && !off(P.x, P.z)) { const g = grade(P.x, P.z);      // the places exempt from the rule do not slide either: the one way over the hill into the Wyrm's mountain threw him back (cycle 34, the clean run)
+        if (g.s > TAN && TAN) { const ux = g.x / g.s, uz = g.z / g.s;
         if (groundH(P.x + ux * 0.9, P.z + uz * 0.9) - groundH(P.x - ux * 0.9, P.z - uz * 0.9) > 1.9) { RIM.T.steep = 1; const x0 = P.x, z0 = P.z, v = Math.min(6.5, 2.4 + (RIM.slid || 0) * 7); RIM.slid += DT; inSlide = true; moveWithCollision(P.x - ux * v * DT, P.z - uz * v * DT); inSlide = false;
           P.vx *= 0.86; P.vz *= 0.86; if (trapT < 90) PF.groundAt = -99; if (Math.hypot(P.x - x0, P.z - z0) < v * DT * 0.3) trapT++; else trapT = Math.max(0, trapT - 1); if (simTick % 5 === 0) psDust.spawn(P.x, P.fy + 0.1, P.z, ux * 1.2, 0.8, uz * 1.2, 0.5); if (RIM.slid > 0.5 && P.fy - h < 0.2) say('steep'); }
         else RIM.slid = 0; } else { RIM.slid = 0; trapT = 0; } } else RIM.slid = 0; }
@@ -66589,8 +66670,12 @@ if (TW33.on) {
     let to = L; if (TW33.streak >= 5) { const n = W.pads.find((p, k) => k > W.pads.indexOf(L) && p.b !== L.b && p.g === 'base'); if (n) { to = n; TW33.n.mercy++; TW33.streak = 0; showCaption('The line does not let go. It carries him over.', 3200); } }
     TW33.last = to; TW33.hold = to; if (vbHas(3)) gtRescue(to.p[0], to.p[1], to.p[2]); else { P.x = to.p[0]; P.z = to.p[2]; P.fy = to.p[1]; P.air = false; }
   }
+  /* once he is off the ground the lamp's own creatures leave him to the climb: four wisps bit every charged cut short on the Harbor's third landing and killed him there (cycle 34, the cold run) */
+  const up = () => TW33.at >= 0 && TW33.beat !== '' && TW33.beat !== 'foot'; TW33.up = up;
+  { const h = skWispHunts; skWispHunts = function () { return h() && !up(); }; }
   function tick() {
     sync(); for (const i of [0, 3]) if (TW33.cut[i] >= 0) { TW33.cut[i] += DT; if (TW33.cut[i] > (i ? 0.75 : 1.5)) { TW33.cut[i] = -1; SFX.thump(true); CAM.shake = Math.max(CAM.shake, 0.3); rumble({ duration: 180, strong: 0.6, weak: 0.4 }); if (i) for (const p of TW33.W[3].pads) if (p.g === 'flight') burst(psDust, p.p[0], p.p[1], p.p[2], 7, 1.6, 0.8, 0.6); } }
+    if (up()) for (const g of SK_NGULLS) if (!g.dead && g.st === 'wheel') g.cd = Math.max(g.cd, 1.5);
     if (state !== 'play') return; const W = zone(); if (!W) { TW33.last = null; TW33.beat = ''; TW33.at = -1; TW33.streak = 0; return; }
     /* set back, he comes straight down on the landing whatever the stick is doing (held, it carried him off again before his feet were down) */
     if (TW33.hold && !GT.s) { if (P.air && P.fy > TW33.hold.p[1] - 0.2) { P.x = TW33.hold.p[0]; P.z = TW33.hold.p[2]; P.vx = P.vz = 0; } else TW33.hold = null; }
@@ -66622,7 +66707,7 @@ if (TW33.on) {
   const _near = skLampNearIdx; skLampNearIdx = function () { const i = _near(); if (!clbOn(1) || !skStarsSeen()) return i; const n = TW33.W[1].pads[4].p; if (Math.hypot(P.x - n[0], P.z - n[2]) < 2.4 && Math.abs(P.fy - n[1]) < 0.6) return 1; return i === 1 && !skBeaconLit()[1] ? -1 : i; };
   for (const t of VB.targets) if (/^bcnTwin/.test(t.k)) { const d = t.done; t.done = () => d() || (clbOn(1) && P.fy < TW33.W[1].cy + 13); }
   const _ci = currentInteract; currentInteract = function () {
-    const c = _ci.apply(this, arguments); if (!clbOn(3) || !SAVE || P.sailing) return c; const W = TW33.W[3], d = Math.hypot(P.x - W.T.x, P.z - W.T.z); if (d > 9) return c;
+    const c = _ci.apply(this, arguments); if (!clbOn(3) || !SAVE || P.sailing) return c; if (c && c.id === 'mlIn' && SK_WISPS.some(w => !w.dead && Math.hypot(w.x - P.x, w.z - P.z) < 4.5 && Math.abs(w.y - P.fy) < 4.5)) return null;      /* with a wisp at him the sword button cuts; it does not take him back in at the door he has just come out of */ const W = TW33.W[3], d = Math.hypot(P.x - W.T.x, P.z - W.T.z); if (d > 9) return c;
     if (P.fy > W.deckY - 0.6) return !SAVE.mothDone && d < 2.7 ? { id: 'mlIn', label: '\u2715 ENTER THE LAMP ROOM' } : c && c.id === 'mlIn' ? null : c;
     return c && c.id === 'mlIn' && !tw33Door() ? null : c; };
   const _di = doInteract; doInteract = function (ctx) { if (ctx && ctx.id === 'mlIn' && clbOn(3) && !vbOpened('clb3Door')) vbOpen('clb3Door'); return _di.apply(this, arguments); };
