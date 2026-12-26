@@ -64632,7 +64632,7 @@ function rdTick() {
   const riding = typeof MT !== 'undefined' && MT.riding;
   if (!F && !riding && !P.air && !P.sailing && !P.skiffing && !P.skPunting) for (const sl of RD.slings) {
     const ox = P.x - sl.x, oz = P.z - sl.z, al = ox * sl.dx + oz * sl.dz, la = Math.abs(oz * sl.dx - ox * sl.dz);      // the whole gate between the poles
-    if (al > -1.8 && al < 2.2 && la < 3.3 && simTick - (sl.at || -999) > 240) {
+    if (al > -1.8 && al < 2.2 && la < 3.3 && simTick - (sl.at || -999) > 240 && P.vx * sl.dx + P.vz * sl.dz > -0.5) {      /* review 29, B-85: it throws up the road only; a walker coming back down passes between the poles */
       // r58: a sling can be declined. Run onto the mark and it throws at once; walk on and the boughs creak for a breath: step off and they ease.
       if (Math.hypot(P.vx, P.vz) < 6.2) { sl.wind = (sl.wind || 0) + 1; if (sl.wind === 2) { SFX.creak(); if (!RD.toldW) { RD.toldW = 1; showCaption('The boughs draw back. Stand fast to be thrown; step off to walk.', 2600); } } if (sl.wind < 66) break; }
       sl.wind = 0; sl.at = simTick; RD.fly = { sl, t0: simTick }; RD.flights++; PF.jumped = false; SFX.chime(0.7); burst(psSparkle, P.x, P.fy + 1, P.z, 22, 2.2, 2.4, 0.9);
