@@ -1564,6 +1564,7 @@ const R1U = {
   pnGlow: { value: new THREE.Color(1, 0.9, 0.7) }, pnScat: { value: 0 },   // sun in the haze
   pnLand: { value: null }, pnLandBox: { value: new THREE.Vector4(0, 0, 0, 0) },   // x0, z0, 1/w, 1/d (0: none)
   pnDetail: { value: 1 }, pnTime: { value: 0 }, pnCloudK: { value: 0 }, pnDay: { value: 1 }, pnShadeK: { value: 1 },   // 0: the same frame with no shadow (gates compare)
+  mlK: { value: 0 }, mlPool: { value: new THREE.Vector4() }, mlPoolC: { value: new THREE.Color(0.34, 0.62, 0.86) },   // r66 moonlit: night 0..1, the moonglass pool (xyz, strength)
   pnCam: { value: new THREE.Vector3() },                  // the camera, in the world (r147 gives MeshBasicMaterial no cameraPosition)
   pnEye: { value: new THREE.Vector3() },                  // who the dark gathers round, indoors
 };
@@ -1572,6 +1573,7 @@ let R1_GLSL = `
 uniform highp sampler2D r1Map; uniform mat4 r1Mat; uniform float r1Size, r1Bias, r1Str;
 uniform vec3 r1Sun, r1Sun0, r1Tint, r1Heal, r1Warm, pnKey, pnAmb, pnAir, pnGlow;
 uniform float pnAirK, pnHazeY, pnScat, pnDetail, pnTime, pnCloudK, pnDay, pnShadeK; uniform vec3 pnEye, pnCam;
+uniform float mlK; uniform vec4 mlPool; uniform vec3 mlPoolC;
 uniform sampler2D pnLand; uniform vec4 pnLandBox;   // the opening's terrain: smooth normal xz, curvature, height (r1-light bakes it)
 uniform vec4 r1Cap[${R1_CAPS}]; uniform vec3 r1CapR[${R1_CAPS}];
 varying highp vec3 vR1W;
@@ -1630,8 +1632,10 @@ vec3 r1World(vec3 wp){
   // under rock or a roof: no sun. Light lives near you, warm; the rest falls away cool, corners and ceilings first
   float near = exp(-dot(wp - pnEye, wp - pnEye) / 150.0);
   vec3 in_ = mix(vec3(0.46, 0.52, 0.72), vec3(1.10, 1.02, 0.88), near) * mix(0.72, 1.0, smoothstep(-0.6, 0.5, n.y));
-  /* GROUND21 */ gndLit = mix(in_, mix(sh, r1Heal, h), r1Str); /* /GROUND21 */
-  return mix(in_, mix(sh, r1Heal, h), r1Str);
+  vec3 mlR = mix(in_, mix(sh, r1Heal, h), r1Str);
+  if (mlK > 0.0) { vec3 mlD = wp - mlPool.xyz; mlR += mlPoolC * mlPool.w * exp(-dot(mlD, mlD) / 14.0) * (0.5 + 0.5 * smoothstep(-0.3, 0.5, dot(n, -normalize(mlD)))); }   /* r66: the moonglass lights the ground he stands on */
+  /* GROUND21 */ gndLit = mlR; /* /GROUND21 */
+  return mlR;
 }
 /* the surface, read from the paint: which material is this, and what does it
    look like up close? Every term fades before it can shimmer. World-wide. */
@@ -1865,7 +1869,9 @@ float r1Ground(vec3 wp, vec3 paint){
 }
 vec3 r1Actor(vec3 wp){
   float s = max(r1Cast(wp + r1Sun * 0.12), r1Healing(wp));
-  return mix(vec3(1.0), mix(r1Tint, vec3(1.0), 0.28), s * r1Str) * mix(vec3(1.0), pnKey, (1.0 - s) * r1Str);
+  vec3 mlA = mix(vec3(1.0), mix(r1Tint, vec3(1.0), 0.28), s * r1Str) * mix(vec3(1.0), pnKey, (1.0 - s) * r1Str);
+  if (mlK > 0.0) { vec3 mlD = wp - mlPool.xyz; mlA += mlPoolC * mlPool.w * 0.30 * exp(-dot(mlD, mlD) / 14.0); }   /* r66: and whoever stands in it */
+  return mlA;
 }
 `;
 /* air, for everything patched: three's fog stays the far wall (so land still
@@ -25282,8 +25288,13 @@ cullChunks = function (ccx, ccz) {
   /* a flying camera un-deeps EARLY (40 m instead of 15) so the garden is
      already drawn while the doorway ahead still frames it — no pop-in
      mid-shot; the play radius is untouched */
+  /* ...but not while the dawn call's lens is still UNDER the mountain's skin. The stair's last flight runs beneath the forest's
+     terrain tile and the Crown's floor, neither of which has a hole for it: drawn early, the tile lay over the treads as a ramp
+     of sand, the garden's rocks and gate stones hung in the air under a floor seen from below, and the lens burst through both
+     sheets (filmcam.gate, whenever a look fell on t = 5.18 or 5.9). The world outside now cuts in as the lens breaks the ground. */
+  const dawnUnder = !LEGACY && state !== 'play' && CINE.id === 'dawnCall' && sMode && vy < crownY(ccx, ccz) + 0.15;
   const deepStair = sMode && vy > S_NODE.mouth.y + 7 &&
-    Math.hypot(ccx - S_NODE.out.x, ccz - S_NODE.out.z) > (CAM.mode === 'follow' ? 15 : 40);
+    (dawnUnder || Math.hypot(ccx - S_NODE.out.x, ccz - S_NODE.out.z) > (CAM.mode === 'follow' ? 15 : 40));
   /* the stair OWNS its own air (the wrapped inHollowAt rule) — but only a
      flying camera needs that answer here; in play this stays byte-for-byte
      the old player-anchored test, so no frame gets more expensive */
@@ -30728,11 +30739,14 @@ function nmApplyNightSky(force) {
   if (k > 0.001) {
     /* the world dims toward moonlight — from whatever the chain just laid */
     const c = WORLD_MAT.color;
+    if (typeof ML !== 'undefined' && ML.on && !ML.off) ML.dim(c, k);      // r66: moonlight, not a darkened day
+    else {
     c.setRGB(lerp(c.r, c.r * 0.34 + 0.055, k),
              lerp(c.g, c.g * 0.37 + 0.075, k),
              lerp(c.b, c.b * 0.52 + 0.115, k));
     hemiLight.intensity = lerp(hemiLight.intensity, NM_NIGHT.hemi, k);
     sunLight.intensity = lerp(sunLight.intensity, NM_NIGHT.sunI, k);
+    }
   }
   /* the sun goes down with the light; the stars and the moon come up */
   sunDisc.visible = k < 0.55;
@@ -42975,7 +42989,7 @@ window.__telemetryHooks.push(T => {
    Runs from r1Render, after every wrap and after the sun takes its bearing. */
 const R2SKY = { mat: null, u: null, dir: new THREE.Vector3(), moon: new THREE.Vector3(0.52, 0.52, -0.68).normalize() };
 const R2SKY_FS = `
-uniform vec3 uZen, uHor, uHaze, uSun, uGlow, uScat, uMoon; uniform float uDeep, uSunK, uNight, uTime, uCloud, uScatK, uGold;
+uniform vec3 uZen, uHor, uHaze, uSun, uGlow, uScat, uMoon; uniform float uDeep, uSunK, uNight, uTime, uCloud, uScatK, uGold, uMoonK;
 varying vec3 vW;
 float h2(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float vn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -42998,6 +43012,12 @@ void main(){
     vec2 f = fract(g) - 0.5 - (vec2(h2(id + 3.0), h2(id + 7.0)) - 0.5) * 0.7;
     float st = step(0.86, h) * smoothstep(0.10 + 0.08 * h2(id + 11.0), 0.0, length(f)) * (0.65 + 0.35 * sin(uTime * 1.7 + h * 60.0));
     c += vec3(0.85, 0.92, 1.0) * st * uNight * smoothstep(0.02, 0.22, y);
+    if (uMoonK > 0.0) {                                    // r66: the moon's glow in the air, and a second, finer field of stars away from it
+      float mm = max(dot(d, uMoon), 0.0);
+      vec2 g2 = d.xz / (abs(y) + 0.35) * 110.0, i2 = floor(g2); float hh = h2(i2 + 31.0);
+      c += vec3(0.70, 0.80, 1.0) * step(0.90, hh) * smoothstep(0.16, 0.0, length(fract(g2) - 0.5)) * 0.55 * uNight * smoothstep(0.04, 0.3, y) * (1.0 - 0.8 * pow(mm, 4.0));
+      c += vec3(0.30, 0.44, 0.70) * (0.22 * pow(mm, 5.0) + 0.55 * pow(mm, 48.0)) * uMoonK * uNight * smoothstep(-0.02, 0.08, y);
+    }
   }
   // cumulus: heaped, flat-bottomed in feeling, lit from the sun's side
   float cm = smoothstep(0.045, 0.16, y) * step(0.001, uCloud);
@@ -43013,6 +43033,8 @@ void main(){
     vec3 under = mix(vec3(0.60, 0.66, 0.86), vec3(0.58, 0.42, 0.60), uGold * 0.8);
     vec3 cc = mix(under, top, lit);
     cc = mix(cc, vec3(0.07, 0.10, 0.20) + vec3(0.12, 0.16, 0.26) * lit, uNight);
+    if (uMoonK > 0.0) { float mc = max(dot(d, uMoon), 0.0);                    // r66: cloud edges take the moon
+      cc += vec3(0.34, 0.44, 0.62) * uMoonK * uNight * (1.0 - smoothstep(cov + 0.02, cov + 0.20, n)) * (0.08 + 0.9 * pow(mc, 3.0)); }
     cc = mix(haze, cc, 0.35 + 0.65 * smoothstep(0.05, 0.30, y));              // far banks sink into the haze
     c = mix(c, cc, den * cm * (1.0 - 0.35 * uNight));
   }
@@ -43029,7 +43051,7 @@ if (R1_HIGH) {
     uZen: { value: new THREE.Color() }, uHor: { value: new THREE.Color() }, uHaze: { value: new THREE.Color() },
     uSun: { value: R2SKY.dir }, uGlow: { value: new THREE.Color() }, uScat: R1U.pnGlow, uScatK: R1U.pnScat,
     uMoon: { value: R2SKY.moon },
-    uDeep: { value: 1 }, uSunK: { value: 1 }, uNight: { value: 0 }, uTime: { value: 0 }, uCloud: { value: 0.5 }, uGold: { value: 0 },
+    uDeep: { value: 1 }, uSunK: { value: 1 }, uNight: { value: 0 }, uTime: { value: 0 }, uCloud: { value: 0.5 }, uGold: { value: 0 }, uMoonK: { value: 0 },
   };
   R2SKY.mat = new THREE.ShaderMaterial({
     uniforms: u, side: THREE.BackSide, depthWrite: false, fog: false,
@@ -44652,6 +44674,7 @@ if (PN.on) {
   PN.mOut = pnMat(`uniform sampler2D t, b1, b2; uniform vec3 lo, hi; uniform vec2 px;
     uniform float expo, contrast, sat, bloom, vig, shimmer, horizon, time, rays, ink, ao, sharp; uniform vec2 sunUv;
     uniform highp sampler2D td; uniform vec4 cam;   // depth; near, far, tan(fov/2), aspect
+    uniform float mlK, mlRim, mlMist; uniform vec3 mlV; uniform vec4 mlUp;   // r66 moonlit: night, rim and mist strengths, the moon in view space, world-up in view space + eye height over the haze
 
     varying vec2 vUv;
     float h1(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
@@ -44689,6 +44712,28 @@ if (PN.on) {
         if (e > 0.03 && dn < 28.0) { vec2 no = abs(zl - zr) > abs(zd - zu) ? vec2(zl < zr ? -px.x : px.x, 0.0) : vec2(0.0, zd < zu ? -px.y : px.y); wk = smoothstep(0.955, 0.985, max(texture2D(t, vUv + no).a, texture2D(t, vUv + no * 2.0).a)); }
         c = mix(c, c * vec3(0.30, 0.27, 0.45), smoothstep(0.03, 0.10, e) * ink * (1.0 - smoothstep(9.0, 28.0, dn)) * wk);   // near forms only: far scatter is not speckled
       }
+      if (mlK > 0.0) {                                       // r66: a moonlit night is painted, not a day turned down
+        float sky = step(0.99999, z0);
+        if (mlRim > 0.0) {                                   // the moon catches every edge that stands against something farther, on its side
+          float ml2 = length(mlV.xy); vec2 mo = mlV.xy / max(ml2, 1e-3) * px * 1.3 * clamp(10.0 / d0, 1.0, 2.5);
+          float z1 = texture2D(td, vUv + mo).r, d1 = cam.x * cam.y / (cam.y - z1 * (cam.y - cam.x));
+          float rim = smoothstep(0.0, 1.0, (d1 - d0 - 0.12 * d0 - 0.5) / (0.6 + 0.08 * d0)) * (1.0 - smoothstep(34.0, 80.0, d0)) * (1.0 - sky);
+          c += vec3(0.26, 0.33, 0.44) * rim * mlRim * mlK * (0.35 + 0.65 * ml2);
+        }
+        if (mlMist > 0.0) {                                  // mist lies in the low ground and takes the moon
+          vec2 nd = vUv * 2.0 - 1.0; vec3 vp = vec3(nd.x * cam.z * cam.w, nd.y * cam.z, -1.0) * d0;
+          float yr = mlUp.w + dot(mlUp.xyz, vp);
+          float mist = (1.0 - exp(-max(d0 - 12.0, 0.0) * 0.016)) * exp(-max(yr, 0.0) * 0.90) * (1.0 - smoothstep(90.0, 240.0, d0));
+          c = mix(c, vec3(0.20, 0.29, 0.42), mist * 0.36 * mlMist * mlK);
+        }
+        float ln = dot(c, vec3(0.30, 0.59, 0.11));
+        float warm = smoothstep(0.03, 0.20, c.r - c.b) * smoothstep(0.22, 0.55, ln);      // fire keeps its fire
+        vec3 nn = pow(max(c, 0.0), vec3(mix(0.58, 0.92, smoothstep(0.0, 0.24, ln))));                                    // the shadows open
+        float l3 = dot(nn, vec3(0.30, 0.59, 0.11));
+        nn = mix(vec3(l3), nn, mix(0.95, 0.66, smoothstep(0.10, 0.50, l3))) * mix(vec3(0.80, 0.95, 1.14), vec3(1.0, 1.02, 1.05), smoothstep(0.04, 0.50, l3));   // indigo shade, silver light
+        nn += vec3(0.012, 0.030, 0.070) * (1.0 - l3);                                      // the floor is deep blue, never black
+        c = mix(c, mix(nn, c * 1.06, warm), mlK);      // the same for sky and land: fogged land must still melt into the sky (sky.gate)
+      }
       vec3 g = texture2D(b1, vUv).rgb * 0.55 + texture2D(b2, vUv).rgb * 0.75;
       if (rays > 0.0) {                                      // shafts: the glare, dragged away from the sun
         vec2 dv = sunUv - vUv, q = vUv; vec3 acc = vec3(0.0);
@@ -44717,7 +44762,8 @@ if (PN.on) {
     t: { value: null }, b1: { value: null }, b2: { value: null }, px: { value: new THREE.Vector2() },
     lo: { value: new THREE.Vector3(1, 1, 1) }, hi: { value: new THREE.Vector3(1, 1, 1) },
     expo: { value: 1 }, contrast: { value: 0.5 }, sat: { value: 1 }, bloom: { value: 0.5 }, vig: { value: 0.3 },
-    shimmer: { value: 0 }, sharp: { value: 0 }, horizon: { value: 0.5 }, time: { value: 0 }, rays: { value: 0 }, ink: { value: 0 }, ao: { value: 0 }, td: { value: null }, cam: { value: new THREE.Vector4(0.2, 2100, 0.65, 1.78) }, sunUv: { value: new THREE.Vector2(0.5, 0.5) } });
+    shimmer: { value: 0 }, sharp: { value: 0 }, horizon: { value: 0.5 }, time: { value: 0 }, rays: { value: 0 }, ink: { value: 0 }, ao: { value: 0 }, td: { value: null }, cam: { value: new THREE.Vector4(0.2, 2100, 0.65, 1.78) }, sunUv: { value: new THREE.Vector2(0.5, 0.5) },
+    mlK: { value: 0 }, mlRim: { value: 0 }, mlMist: { value: 0 }, mlV: { value: new THREE.Vector3(0, 1, 0) }, mlUp: { value: new THREE.Vector4(0, 1, 0, 0) } });
 }
 const PN_WATER = `
 float pnWH(vec2 p, float t){ return r1N(p * 0.30 + t * vec2(0.21, 0.13)) + 0.5 * r1N(p * 0.85 - t * vec2(0.17, 0.26)) + 0.22 * r1N(p * 2.6 + t * 0.45); }
@@ -62889,6 +62935,7 @@ vec3 gndPost(vec3 col, vec3 tint){
     sh.fragmentShader = (sh.fragmentShader.slice(0, i) + GND_FS + sh.fragmentShader.slice(i))
       .replace('#include <color_fragment>\n', '#include <color_fragment>\n  gndPre(vR1W, vColor.rgb);\n')
       .replace(/(diffuseColor\.rgb \*= r1World\(vR1W\)[^;]*;)/, '$1\n  diffuseColor.rgb = gndPost(diffuseColor.rgb, diffuse);');
+    if (window.RB_HOOK) window.RB_HOOK(sh);   /* r67: the Silverrun's floor, inside the gorge's footprint only */
   };
   /* ── the two looks from above ── */
   const capV = `uniform vec4 gndCapBox; varying vec3 vW; varying vec3 vC;
@@ -66745,6 +66792,249 @@ if (TW33.on) {
     const c0 = F.climb; F.climb = function (i) { const r = c0(i); if (!r || i === 2 || !clbOn(i)) return r; const W = TW33.W[i], o = vbSave().o; delete o.clb0Cut; delete o.clb3Cut; delete o.clb3Door; TW33.key = ''; TW33.cut.fill(-1); TW33.said = {}; TW33.seen = {}; F.verb(5); const f = W.footP; P.x = f[0]; P.z = f[2]; P.fy = f[1]; P.air = false; P.jvy = 0; still(); TW33.last = null; TW33.streak = TW33.offs = 0; const L = W.pads[0].p; P.heading = Math.atan2(L[0] - f[0], L[2] - f[2]); CAM.yaw = P.heading + Math.PI; CAM.ready = false; r.verbs = vbLevel(); r.rebuilt = true; r.at = f.map(v => +v.toFixed(1)); return r; };
     F.towerAt = function (i, b) { const W = TW33.W[i], p = b === 'foot' ? { p: W.footP } : b === 'top' && W.i !== 1 ? { p: W.i ? W.at(9.3, 4.3, W.deckY - W.y0) : W.at(5.67, 3.3, W.deckY - W.y0) } : [...W.pads].reverse().find(q => q.b === b && !q.c.off); if (!p) return null; still(); P.sailing = P.skPunting = false; P.x = p.p[0]; P.z = p.p[2]; P.fy = p.p[1] + 0.02; P.air = false; TW33.last = null; const L = W.L[b], q = L && (typeof L.look === 'function' ? L.look() : L.look); if (q) { P.heading = Math.atan2(q[0] - P.x, q[2] - P.z); CAM.yaw = P.heading + Math.PI; CAM.pitch = L.pit || 0; } CAM.ready = false; return p.p; };
   })();
+}
+</script>
+<script>
+/* ═══════════════════ r67 — THE SILVERRUN'S FLOOR (cycle 36, B20 fourth pass) ═══════════════════
+   The bed a walker looks at for four minutes was sand with objects. This part paints it as a dry river, in the ground's own
+   shader (no new meshes, no new draw calls, no height or collision change):
+     · a map of the gorge (RB.map, 2 m a texel, half float): R signed offset from the line, G offset from the wandering
+       low-water channel, B arc length / RIVER_LEN, A the line's height there;
+     · a strip of styles by arc length (RB.sty, 256 x 4): how much cobble, silt, bedrock and pool each reach has, its tint,
+       its joint size, its bounce light. One row of RB_STYLE per reach: that is the knob;
+     · rbPre/rbPost in every r1World material, chained from r48's GND_HOOK (window.RB_HOOK): cobble bars sorted by size,
+       a channel of cracked silt with drying pools (some still hold water), bedrock that reads as ledges wherever the bed
+       climbs (strata drawn by height, so the Stair's ramps become risers and treads), jointed pavement, the flood's stain
+       on every wall and stone up to its high-water line, and warm light off the floor into shade (the Narrows).
+   Off when the river runs (rbOn = 0 through rdSetWet). RB.set(false) is the runtime before/after. ?riverbed=0 turns it off.
+   Interfaces: RB (on, set, style, map, u), RB_STYLE, window.RB_HOOK, __fm.riverbed. */
+const RB = { on: !LEGACY && typeof R1_HIGH !== 'undefined' && R1_HIGH && typeof SRN !== 'undefined' && SRN.on && !/[?&]riverbed=0/.test(location.search), errors: [], patched: 0, live: 1, u: null };
+/* per reach: [cobble, silt, bedrock, pools,  tint r,g,b,  joint scale (1/m),  bounce, stain] */
+const RB_STYLE = {
+  '':      [0.60, 0.55, 0.15, 0.35,  0.70, 0.64, 0.54,  0.42,  0.30, 0.8],
+  bars:    [1.00, 0.35, 0.00, 0.25,  0.72, 0.68, 0.60,  0.42,  0.25, 0.7],
+  stair:   [0.15, 0.10, 1.00, 0.60,  0.80, 0.76, 0.66,  0.36,  0.40, 1.0],
+  benches: [0.40, 1.00, 0.10, 0.20,  0.76, 0.64, 0.44,  0.42,  0.30, 0.9],
+  broken:  [0.55, 0.20, 0.80, 0.30,  0.58, 0.56, 0.55,  0.30,  0.35, 0.8],
+  garden:  [0.95, 0.40, 0.25, 0.80,  0.60, 0.60, 0.56,  0.50,  0.35, 0.8],
+  jam:     [0.20, 1.00, 0.00, 0.50,  0.52, 0.42, 0.32,  0.42,  0.30, 1.0],
+  islands: [0.55, 0.65, 0.20, 0.50,  0.78, 0.56, 0.40,  0.42,  0.30, 0.9],
+  organ:   [0.25, 0.20, 0.95, 0.40,  0.42, 0.43, 0.48,  0.85,  0.60, 0.6],
+  narrows: [0.10, 0.35, 1.00, 1.00,  0.84, 0.78, 0.68,  0.30,  1.00, 1.0],
+  foot:    [0.85, 0.50, 0.10, 0.10,  0.92, 0.90, 0.84,  0.42,  0.20, 0.5]
+};
+function rbInit() {
+  const half = THREE.DataUtils.toHalfFloat, LEN = RIVER_LEN;
+  /* ── the map ── */
+  let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9; for (const p of RIVER) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); z0 = Math.min(z0, p[1]); z1 = Math.max(z1, p[1]); }
+  x0 -= 56; z0 -= 56; x1 += 56; z1 += 56; const RES = 2, W = Math.ceil((x1 - x0) / RES), H = Math.ceil((z1 - z0) / RES);
+  const fd = new Float32Array(W * H).fill(99), buf = new Uint16Array(W * H * 4), h99 = half(99);
+  for (let i = 0; i < W * H; i++) buf[i * 4] = h99;
+  const NS = Math.floor(LEN), ly = new Float32Array(NS + 1), lys = new Float32Array(NS + 1);
+  for (let s = 0; s <= NS; s++) { const q = rdAt(s); ly[s] = groundH(q[0], q[1]); }
+  for (let s = 0; s <= NS; s++) { let a = 0, n = 0; for (let j = -3; j <= 3; j++) { const k = s + j; if (k >= 0 && k <= NS) { a += ly[k]; n++; } } lys[s] = a / n; }
+  const chan = s => clamp(5.2 * Math.sin(s / 31) + 2.6 * Math.sin(s / 11.3 + 1), -8.5, 8.5);
+  RB.chan = chan;
+  for (let s = 0; s <= NS; s++) { const q = rdAt(s), cw = chan(s), sn = s / LEN;
+    for (let off = -46; off <= 46; off++) { const x = q[0] - q[3] * off, z = q[1] + q[2] * off, ix = Math.round((x - x0) / RES - 0.5), iz = Math.round((z - z0) / RES - 0.5);
+      if (ix < 0 || iz < 0 || ix >= W || iz >= H) continue; const o = iz * W + ix; if (Math.abs(off) >= Math.abs(fd[o])) continue;
+      fd[o] = off; buf[o * 4] = half(off); buf[o * 4 + 1] = half(off - cw); buf[o * 4 + 2] = half(sn); buf[o * 4 + 3] = half(lys[s]); } }
+  const map = new THREE.DataTexture(buf, W, H, THREE.RGBAFormat, THREE.HalfFloatType); map.minFilter = map.magFilter = THREE.LinearFilter; map.generateMipmaps = false; map.needsUpdate = true;
+  /* ── the styles by arc length ── */
+  const SN = 256, sd = new Uint8Array(SN * 4 * 4), kindAt = s => { for (const r of SRN.reaches) if (s >= r.a && s < r.b) return r.k; return ''; };
+  const styleAt = s => { const acc = new Float32Array(10); let n = 0; for (let j = -2; j <= 2; j++) { const S = RB_STYLE[kindAt(s + j * 7)] || RB_STYLE['']; for (let i = 0; i < 10; i++) acc[i] += S[i]; n++; } for (let i = 0; i < 10; i++) acc[i] /= n; return acc; };
+  for (let i = 0; i < SN; i++) { const S = styleAt((i + 0.5) / SN * LEN), b = v => clamp(Math.round(v * 255), 0, 255);
+    sd.set([b(S[0]), b(S[1]), b(S[2]), b(S[3])], i * 4); sd.set([b(S[4]), b(S[5]), b(S[6]), b(S[7])], (SN + i) * 4); sd.set([b(S[8]), b(S[9]), 0, 255], (2 * SN + i) * 4); sd.set([0, 0, 0, 255], (3 * SN + i) * 4); }
+  const sty = new THREE.DataTexture(sd, SN, 4, THREE.RGBAFormat); sty.minFilter = sty.magFilter = THREE.LinearFilter; sty.generateMipmaps = false; sty.needsUpdate = true;
+  RB.map = map; RB.sty = sty; RB.style = styleAt; RB.dim = [W, H];
+  RB.u = { rbMap: { value: map }, rbSty: { value: sty }, rbBox: { value: new THREE.Vector4(x0, z0, 1 / (W * RES), 1 / (H * RES)) }, rbOn: { value: 1 } };
+  Object.assign(R1U, RB.u);
+  const lite = typeof TIER !== 'undefined' && TIER.mobile;
+  const RB_FS = `
+${lite ? '#define RB_LITE' : ''}
+uniform highp sampler2D rbMap; uniform sampler2D rbSty; uniform vec4 rbBox; uniform float rbOn;
+float rbBnc = 0.0, rbWat = 0.0; vec3 rbAlb = vec3(0.0);
+vec4 rbVor(vec2 p){   // x: nearest, y: edge (second - nearest), zw: the cell
+  vec2 ip = floor(p), fp = fract(p), id = vec2(0.0); float f1 = 9.0, f2 = 9.0;
+  for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) { vec2 g = vec2(float(i), float(j)), c = ip + g; vec2 o = vec2(r1H(c), r1H(c + 17.3)) * 0.8 + 0.1; float d = length(g + o - fp); if (d < f1) { f2 = f1; f1 = d; id = c; } else if (d < f2) f2 = d; }
+  return vec4(f1, f2 - f1, id);
+}
+void rbPre(vec3 wp, inout vec3 dc){
+  rbBnc = 0.0; rbWat = 0.0;
+  if (rbOn <= 0.0) return;
+  vec2 uv = (wp.xz - rbBox.xy) * rbBox.zw;
+  if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) return;
+  vec4 M = texture2D(rbMap, uv);
+  float ad = abs(M.r); if (ad > 43.0) return;
+  float h = wp.y - M.a; if (h < -5.0 || h > 16.0) return;
+  vec3 fn = normalize(cross(dFdx(wp), dFdy(wp)));
+  float px = max(length(dFdx(wp)), length(dFdy(wp)));
+  float nearK = 1.0 - smoothstep(0.02, 0.10, px), midK = 1.0 - smoothstep(0.10, 0.55, px), farK = 1.0 - smoothstep(0.5, 2.2, px);
+  vec4 S0 = texture2D(rbSty, vec2(M.b, 0.125)), S1 = texture2D(rbSty, vec2(M.b, 0.375)), S2 = texture2D(rbSty, vec2(M.b, 0.625));
+  float s = M.b * ${LEN.toFixed(1)}, ch = M.g;
+  vec4 Dn = texture2D(gndDet, wp.xz * 0.019 + 0.2), Dm = texture2D(gndDet, wp.zx * 0.083 + 0.5), Df = texture2D(gndDet, wp.xz * 0.9);
+  float edge = (1.0 - smoothstep(30.0, 41.0, ad)) * rbOn;
+  float up = smoothstep(0.42, 0.66, fn.y), slope = 1.0 - fn.y;
+  float bed = up * (1.0 - smoothstep(2.4 + 5.0 * S0.b, 4.2 + 5.0 * S0.b, h + (Dm.g - 0.5) * 1.2)) * edge;   // rock reaches: the ledges above the bed are floor too (the Stair)
+  vec3 T = S1.rgb; float lumT = dot(T, vec3(0.3, 0.5, 0.2));
+  if (bed > 0.003) {
+    /* gravel and coarse sand under everything */
+    vec3 a = T * (0.80 + 0.34 * Dm.g) * mix(vec3(0.93, 0.96, 1.0), vec3(1.08, 1.02, 0.92), Dn.g);
+    a *= 1.0 + (Df.r - 0.5) * 0.12 * nearK + (Df.a - 0.4) * 0.07 * midK;
+    /* the low-water channel: where it ran last, and the pools it left */
+    float pid = floor(s / 46.0 + 0.3), pu = (fract(s / 46.0 + 0.3) - 0.5) * 46.0, ph = r1H(vec2(pid, 3.0));
+    float pr = length(vec2(pu * 0.42, ch + (Dm.b - 0.5) * 1.6)) / (2.6 + 2.2 * ph), pool = smoothstep(0.05, 0.25, S0.a) * (1.0 - smoothstep(0.0, 1.0, pr));
+    float chW = (1.5 + 1.8 * Dn.b) * (0.45 + 1.3 * S0.g) + 2.4 * pool;
+    float flatK = S0.g * smoothstep(0.56, 0.70, Dn.g * 0.7 + Dm.a * 0.3);
+    float silt = max(1.0 - smoothstep(chW, chW + 1.3, abs(ch) + (Dm.g - 0.5) * 1.8), flatK * 0.9);
+    /* cobble bars: coarse on the crest away from the channel, fining toward it */
+    float away = smoothstep(1.5, 7.0, abs(ch));
+    float barK = S0.r * smoothstep(0.30, 0.52, Dn.g * 0.55 + Dm.g * 0.25 + 0.30 * away) * (1.0 - silt);
+    float csz = 4.3;   // (a scale that varies in space shears the cells: keep it constant)
+    vec4 V = rbVor(wp.xz * csz + (Dm.gb - 0.5) * 0.5);
+    float vh = r1H(V.zw + 3.7), vh2 = r1H(V.zw + 9.1);
+    float stone = smoothstep(0.04, 0.16, V.y) * step(vh2, 0.62 + 0.36 * barK);
+    vec3 sc = vh < 0.42 ? vec3(0.60, 0.59, 0.57) : vh < 0.70 ? vec3(0.76, 0.69, 0.57) : vh < 0.90 ? vec3(0.40, 0.39, 0.41) : vh < 0.94 ? vec3(0.64, 0.50, 0.42) : vec3(0.90, 0.88, 0.83);
+    sc *= mix(vec3(1.0), T / max(lumT, 0.1), 0.45) * (0.66 + 0.56 * smoothstep(0.03, 0.34, V.y)) * (0.92 + 0.16 * Df.g);
+    vec3 cob = mix(a * 0.50, sc, stone);
+    vec3 cobFar = mix(a, T * vec3(0.80, 0.80, 0.82) * (0.80 + 0.5 * Df.a), 0.65);
+    a = mix(a, mix(cobFar, cob, midK), barK);
+    /* silt: pale clay broken into plates, each curled at its edge */
+    vec3 clay = mix(T * 1.16, vec3(0.84, 0.77, 0.63), 0.55) * (0.90 + 0.16 * Dm.g);
+    vec4 C = rbVor(wp.xz * 1.55 + (Dm.ga - 0.5) * 0.35);
+    float crack = (1.0 - smoothstep(0.014, 0.05, C.y)) * midK, ch2 = r1H(C.zw + 1.3);
+    clay *= 1.0 + (ch2 - 0.5) * 0.14 * midK + 0.07 * (1.0 - smoothstep(0.05, 0.22, C.y)) * nearK;
+    clay = mix(clay, clay * vec3(0.46, 0.41, 0.36), crack * (0.6 + 0.3 * nearK));
+    clay = mix(clay, clay * 0.82, (1.0 - farK) * 0.3 * 0.0);
+    /* a pool: drying rings, a damp heart, and in some the last of the water */
+    float pd = pool;
+    float rings = smoothstep(0.40, 0.50, fract(pd * 4.0 + Dm.g * 0.35)) * (1.0 - smoothstep(0.50, 0.62, fract(pd * 4.0 + Dm.g * 0.35))) * step(0.02, pd);
+    clay = mix(clay, vec3(0.92, 0.90, 0.84), rings * 0.40 * farK);
+    clay *= mix(vec3(1.0), vec3(0.60, 0.56, 0.52), smoothstep(0.30, 0.75, pd));
+    a = mix(a, clay, silt);
+    /* bedrock: ledges wherever the bed climbs, a jointed pavement where it lies flat */
+    float slK = smoothstep(0.025, 0.09, slope + (Dm.g - 0.5) * 0.02);
+    float rockK = max(slK, S0.b * smoothstep(0.42, 0.58, Dn.g * 0.5 + Dm.a * 0.25 + 0.25 * S0.b)) * (1.0 - silt * 0.75);
+    if (rockK > 0.003) {
+      vec3 rk = mix(vec3(0.66, 0.64, 0.61), T * 1.08, 0.55) * (0.86 + 0.24 * Dn.b);
+      float yy = wp.y / mix(0.30, 0.52, S0.b) + (Dm.g - 0.5) * 0.7 + Dn.g * 2.0, fr = fract(yy), bid = r1H(vec2(floor(yy), 7.0));
+      float riser = 1.0 - smoothstep(0.24, 0.34, fr), lip = smoothstep(0.26, 0.34, fr) * (1.0 - smoothstep(0.36, 0.52, fr));
+      vec3 led = rk * (0.88 + 0.24 * bid) * mix(1.0, mix(0.80, 0.52, S0.b), riser * farK) * (1.0 + mix(0.10, 0.30, S0.b) * lip * farK);
+      led *= 1.0 + (Df.b - 0.5) * 0.22 * nearK;
+#ifndef RB_LITE
+      vec4 B = rbVor(wp.xz * (S1.a > 0.6 ? 0.85 : 0.40) + (Dm.gb - 0.5) * 0.25);
+      float jn = (1.0 - smoothstep(0.012, 0.05, B.y)) * farK, bh = r1H(B.zw + 5.5);
+      vec3 pav = rk * (0.84 + 0.30 * bh) * mix(vec3(1.0, 1.0, 1.03), vec3(1.05, 1.0, 0.94), step(0.5, r1H(B.zw + 2.2))) * (1.0 - 0.10 * smoothstep(0.25, 0.0, B.y));
+      pav = mix(pav, rk * 0.36, jn);
+      float pot = smoothstep(0.80, 0.86, Df.a) * step(0.7, bh) * nearK; pav = mix(pav, rk * 0.5, pot * 0.6);
+#else
+      vec3 pav = rk * (0.9 + 0.2 * Dm.a);
+#endif
+      a = mix(a, mix(pav, led, slK), rockK);
+    }
+    /* the last water: dark, still, the sky in it */
+    float wet = step(ph, S0.a * 0.8) * smoothstep(0.52, 0.62, pd) * (1.0 - slK);
+    a = mix(a, vec3(0.13, 0.19, 0.20), wet * 0.92); rbWat = wet * bed;
+    a *= 1.0 - 0.25 * smoothstep(0.62, 0.52, pd) * smoothstep(0.40, 0.52, pd) * step(ph, S0.a * 0.8);   // the wet margin
+    gndAlb = mix(gndAlb, a, bed); dc = mix(dc, a, bed);
+  }
+  /* the flood's mark on every wall and stone: damp dark at the foot, a pale line where it stood, thin lines under it */
+  float wall = (1.0 - bed) * edge * S2.g;
+  if (wall > 0.003 && h < 8.0) {
+    float hh = h + (Dm.g - 0.5) * 1.3 + (Dn.g - 0.5) * 1.0;
+    float foot = 1.0 - smoothstep(0.1, 1.1, hh), band = smoothstep(1.5, 2.0, hh) * (1.0 - smoothstep(2.3, 3.4, hh)), below = 1.0 - smoothstep(2.0, 2.4, hh);
+    float lines = smoothstep(0.82, 1.0, sin(hh * 11.0 + Dm.a * 2.0)) * below;
+    float l = dot(dc, vec3(0.3, 0.5, 0.2));
+    vec3 w = dc * mix(vec3(1.0), vec3(0.66, 0.64, 0.62), foot * 0.8);
+    w = mix(w, mix(w, vec3(0.90, 0.86, 0.76) * clamp(l / 0.45, 0.7, 1.3), 0.45), band * (0.6 + 0.4 * Df.g));
+    w = mix(w, w * vec3(0.90, 0.88, 0.84), below * 0.5); w *= 1.0 + 0.16 * lines;
+    dc = mix(dc, w, wall * (1.0 - up * 0.6)); gndAlb = mix(gndAlb, gndAlb * (w / max(dc, vec3(0.02))), 0.0);
+  }
+  rbAlb = dc; rbBnc = edge * (0.10 + 0.55 * S2.r) * (1.0 - smoothstep(2.0, 13.0, h)) * mix(0.75, 1.0, bed);
+}
+vec3 rbPost(vec3 col){
+  if (rbBnc <= 0.0 && rbWat <= 0.0) return col;
+  float l = dot(col, vec3(0.3, 0.5, 0.2));
+  col += rbAlb * vec3(1.0, 0.88, 0.70) * rbBnc * (1.0 - smoothstep(0.10, 0.50, l)) * 0.55 * pnDay;   // light off the sunlit floor into shade
+  col = mix(col, col + vec3(0.20, 0.30, 0.40) * pnDay, rbWat * 0.8);                                  // the sky in standing water
+  return col;
+}
+`;
+  window.RB_HOOK = sh => {
+    const i = sh.fragmentShader.indexOf('vec3 r1Actor(vec3 wp)');
+    if (i < 0 || sh.fragmentShader.indexOf('gndPre(vR1W, vColor.rgb);') < 0 || sh.fragmentShader.indexOf('rbPre(') >= 0) return;
+    Object.assign(sh.uniforms, RB.u);
+    sh.fragmentShader = (sh.fragmentShader.slice(0, i) + RB_FS + sh.fragmentShader.slice(i))
+      .replace('gndPre(vR1W, vColor.rgb);\n', 'gndPre(vR1W, vColor.rgb);\n  rbPre(vR1W, diffuseColor.rgb);\n')
+      .replace('diffuseColor.rgb = gndPost(diffuseColor.rgb, diffuse);', 'diffuseColor.rgb = gndPost(diffuseColor.rgb, diffuse);\n  diffuseColor.rgb = rbPost(diffuseColor.rgb);');
+    RB.patched++;
+  };
+  RB.set = on => { RB.live = on ? 1 : 0; RB.u.rbOn.value = RB.live && !RD.wet ? 1 : 0; };
+  { const f = rdSetWet; rdSetWet = function (w) { f(w); RB.u.rbOn.value = RB.live && !w ? 1 : 0; }; }
+  RB.set(true);
+}
+if (RB.on) { try { rbInit(); } catch (e) { RB.on = false; RB.errors.push(e.message); console.error('r67 riverbed', e); } }
+window.__telemetryHooks.push(T => { T.riverbed = { on: RB.on, errors: RB.errors, patched: RB.patched, live: RB.live, lit: RB.u ? RB.u.rbOn.value : 0, dim: RB.dim || null }; });
+</script>
+<script>
+/* ═══════════════════ r66 — THE MOONLIT WORLD (cycle 36, bet B27): night as one system ═══════════════════
+   Night was the day multiplied toward black. Here it is lit: the key light at night is the MOON, from where the moon hangs
+   (NM_MOON_POS), so form and long cast shadows come from it; silver-blue key over deep-blue fill; a post grade that opens the
+   shadows onto an indigo floor and keeps fire warm; a moon rim on every silhouette and mist in low ground (both from depth, in
+   r7's one pass: no draw calls); the moonglass pools light on the ground round Wick; the sky gets the moon's glow, lit cloud
+   edges and a finer star field; water takes a moon road (r7's glitter follows r1Sun, which at night is the moon).
+   All of it scales with window.__nightK (p6j's clock) and with the restored phase (SAVE.ph): a fuller moon is a brighter night.
+   At nightK = 0 nothing here runs and every shader branch is skipped (uniform 0): noon is the frame it was.
+   Hooks: p3 R1U.mlK/mlPool/mlPoolC + r1World's last lines · p6j nmApplyNightSky → ML.dim · r7 mOut's `mlK` block · r2 `uMoonK`.
+   KNOBS  ML.off (true: the old night, for A/B) · ML.gain (overall moon brightness) · ML.rim · ML.mist · ML.pool · ML.force (null | 0..1 phase)
+   Telemetry __fm.moonlit { on, k, phase, bright }. Inert on LEGACY and the plain tier (R1_HIGH false). */
+const ML = { on: R1_HIGH, off: false, gain: 1, rim: 1, mist: 1, pool: 1, force: null, k: 0, phase: 0, bright: 0,
+  moon: new THREE.Vector3(NM_MOON_POS[0], NM_MOON_POS[1], NM_MOON_POS[2]).normalize() };
+/* how bright the moon is: a sliver still lights the way; the full moon is a third brighter again */
+ML.lum = function () {
+  const ph = ML.force !== null ? ML.force : (typeof SAVE !== 'undefined' && SAVE ? clamp(SAVE.ph || 0, 0, 8) / 8 : 0);
+  ML.phase = ph; return ML.bright = (0.6 + 0.4 * ph) * ML.gain;
+};
+/* p6j calls this where it used to dim the world: paint and the cast's lights go to moonlight */
+ML.dim = function (c, k) {
+  const b = ML.lum();
+  c.setRGB(lerp(c.r, c.r * 0.43 * b + 0.030, k), lerp(c.g, c.g * 0.50 * b + 0.042, k), lerp(c.b, c.b * 0.62 * b + 0.062, k));
+  hemiLight.intensity = lerp(hemiLight.intensity, 0.60, k);
+  sunLight.intensity = lerp(sunLight.intensity, 0.62 * b, k);
+  sunLight.color.setRGB(lerp(sunLight.color.r, 0.62, k), lerp(sunLight.color.g, 0.80, k), lerp(sunLight.color.b, 1.0, k));
+};
+if (ML.on) {
+  const _mlq = new THREE.Vector3(), _mlc = new THREE.Color(), sm = t => t * t * (3 - 2 * t);
+  R2SKY.moon.copy(ML.moon);
+  R1.before.push((dt, f) => {
+    const u = PN.mOut.uniforms;
+    const k = ML.off || state === 'title' ? 0 : clamp(f.night, 0, 1);
+    ML.k = k; R1U.mlK.value = k; u.mlK.value = k * k * R1.str;      // the grade comes in late: dusk keeps the day's values R2SKY.u.uMoonK.value = k > 0 ? ML.lum() : 0;
+    if (k <= 0) { R1U.mlPool.value.w = 0; return; }
+    const b = ML.bright, ks = sm(k), lite = TIER.name !== 'full';
+    /* the key swings from the sun's bearing to the moon's as dusk falls: shadows, form light, grass, water glitter all follow */
+    const s = R1U.r1Sun.value; s.lerp(ML.moon, ks).normalize();
+    R1U.r1Str.value = R1.str * (1 - 0.10 * k);
+    R1U.r1Tint.value.lerp(_mlc.setRGB(0.50, 0.58, 0.84), k);                      // moon shadow: deep blue, never black
+    R1U.pnKey.value.lerp(_mlc.setRGB(1.02 * b, 1.05 * b, 1.10 * b), k);            // silver
+    R1U.pnAmb.value.lerp(_mlc.setRGB(0.60, 0.72, 0.96), k);
+    R1U.pnAir.value.lerp(_mlc.setRGB(0.12, 0.20, 0.40), k);
+    R1U.pnGlow.value.lerp(_mlc.setRGB(0.42, 0.52, 0.66), k);                        // the moon in haze and on water
+    R1U.pnScat.value = lerp(R1U.pnScat.value, 0.16 * b * R1.str, k);
+    R1U.pnDay.value = 1 - 0.45 * k;                                             // the ground keeps its form; water keeps a glitter road
+    /* the cast's key comes from the moon too (r1Render keeps the light's reach and resets its bearing every frame) */
+    const h = Math.hypot(sunLight.position.x, sunLight.position.z), hz = Math.hypot(s.x, s.z) || 1;
+    sunLight.position.x = s.x / hz * h; sunLight.position.z = s.z / hz * h;
+    /* the moonglass: a pool of cold light on the ground he stands on, breathing */
+    const play = state !== 'title' && !PORTRAIT.on;
+    R1U.mlPool.value.set(P.x, P.fy + 0.9, P.z, play ? k * k * k * ML.pool * (1.25 + 0.1 * Math.sin(PN.time * 1.7)) * R1.str : 0);
+    /* r7's pass: where the moon is in view space, and which way is up */
+    _mlq.copy(ML.moon).transformDirection(camera.matrixWorldInverse); u.mlV.value.copy(_mlq);
+    const e = camera.matrixWorld.elements;
+    u.mlUp.value.set(e[1], e[5], e[9], R1U.pnCam.value.y - R1U.pnHazeY.value);
+    u.mlRim.value = ML.rim * b; u.mlMist.value = lite ? 0 : ML.mist;
+  });
+  window.__telemetryHooks.push(T => { T.moonlit = { on: !ML.off, k: +ML.k.toFixed(3), phase: +ML.phase.toFixed(3), bright: +ML.bright.toFixed(3) }; });
 }
 </script>
 <script>
